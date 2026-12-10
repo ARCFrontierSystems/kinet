@@ -60,11 +60,26 @@ PAUSE_EXIT = 1
 _ANSI_RE = re.compile(rb"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]")
 
 
+# "Go to column 1" (\r or ESC[G) followed by "erase line" (ESC[K): what spinners
+# and progress bars send to wipe their own line.
+_ERASE_LINE_RE = re.compile(rb"(?:\r|\x1b\[[01]?G)\x1b\[[012]?K")
+_COLUMN_ONE_RE = re.compile(rb"\x1b\[[01]?G")
+_ERASED = "\x00"
+
+
 def clean_text(data: bytes) -> List[str]:
-    """Bytes of terminal output -> plain lines (escapes removed, \\r overwrites)."""
+    """Bytes of terminal output -> plain lines, as they would look on screen.
+
+    Escape codes are removed; a line that was erased (spinners, progress bars)
+    keeps only what was written after the erase, and \\r overwrites.
+    """
+    data = _ERASE_LINE_RE.sub(_ERASED.encode(), data)
+    data = _COLUMN_ONE_RE.sub(b"\r", data)
     text = _ANSI_RE.sub(b"", data).decode("utf-8", "replace")
     lines = []
     for line in text.replace("\r\n", "\n").split("\n"):
+        if _ERASED in line:
+            line = line.rsplit(_ERASED, 1)[1]
         if "\r" in line:
             parts = [p for p in line.split("\r") if p]
             line = parts[-1] if parts else ""

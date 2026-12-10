@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import datetime as _dt
 import os
+import re
 import shlex
+import shutil
 import sys
 from typing import Iterable, List, Optional, TextIO
 
@@ -302,8 +304,27 @@ def step_detail(style: Style, step: Step) -> List[str]:
         out += [f"    {tail[-1].strip()}"] if tail else []
         return out
     if step.status == "failed" and tail:
-        return [style.gray("  " + tail[-1])]
+        return [style.gray("  " + fit_line(error_line(tail)))]
     return []
+
+
+_ERROR_RE = re.compile(r"\b(?:error|Error|ERROR|ERR!|FAIL|FAILED|fatal|Fatal)\b|\w+Error\b|\w+Exception\b")
+
+
+def error_line(lines: List[str]) -> str:
+    """The line that best explains a failure: the first error-looking line
+    (usually the root cause), else the last line printed."""
+    for line in lines:
+        if _ERROR_RE.search(line):
+            return line.strip()
+    return lines[-1].strip() if lines else ""
+
+
+def fit_line(text: str, indent: int = 2) -> str:
+    """Shorten text to fit the terminal width on one line."""
+    width = max(40, shutil.get_terminal_size((100, 24)).columns - indent)
+    ell = "…" if (getattr(sys.stdout, "encoding", "") or "").lower().replace("-", "").startswith("utf8") else "..."
+    return text if len(text) <= width else text[: width - len(ell)] + ell
 
 
 def detached_header(style: Style, wf: Workflow) -> List[str]:
@@ -444,8 +465,9 @@ def status(style: Style, wf: Workflow, id_hint: str = "") -> List[str]:
             right = (right + "  " if right else "") + style.gray("run once")
         lines.append(sl.line(s, right))
         if s.status in ("failed", "interrupted") and s.stderr_tail:
-            last = [x for x in s.stderr_tail.split("\n") if x.strip()][-1:]
-            lines += [style.gray("  " + x) for x in last]
+            tail = [x for x in s.stderr_tail.split("\n") if x.strip()]
+            if tail:
+                lines.append(style.gray("  " + fit_line(error_line(tail))))
     lines.append("")
     if wf.state in ("running", "detached"):
         lines.append(_next("kinet status", id_hint) + style.gray("   (it is still running; check again later)"))

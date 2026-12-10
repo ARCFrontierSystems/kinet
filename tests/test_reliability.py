@@ -66,6 +66,42 @@ class LogTests(TempHomeCase):
         self.assertEqual(len(set(logs)), 3, logs)
 
 
+class OutputCleaningTests(unittest.TestCase):
+    def test_erased_spinner_line_disappears(self):
+        from kinet_cli.runner import clean_text
+        # npm 12: a spinner frame, then "go to column 1" + "erase line".
+        raw = b"Found 1 error in src/app.ts\x1b[90m:1\x1b[0m\r\n\r\n\xe2\xa0\x99\x1b[1G\x1b[0K\r\n"
+        self.assertEqual(clean_text(raw), ["Found 1 error in src/app.ts:1"])
+        self.assertEqual(clean_text(b"working \xe2\xa0\x99\r\x1b[Kdone\n"), ["done"])
+
+    def test_progress_overwrites_keep_final_state(self):
+        from kinet_cli.runner import clean_text
+        self.assertEqual(clean_text(b"10%\r50%\r100% done\n"), ["100% done"])
+        self.assertEqual(clean_text(b"\x1b[1Gstep 1\x1b[1Gstep 2\n"), ["step 2"])
+
+    def test_error_line_prefers_the_cause(self):
+        from kinet_cli.render import error_line
+        self.assertEqual(error_line(["> tsc -p .", "src/app.ts:1:24 - error TS2307: Cannot find module",
+                                     "1 import x", "Found 1 error in src/app.ts:1"]),
+                         "src/app.ts:1:24 - error TS2307: Cannot find module")
+        self.assertEqual(error_line(["Traceback (most recent call last):", "  File x",
+                                     "ModuleNotFoundError: No module named 'config'"]),
+                         "ModuleNotFoundError: No module named 'config'")
+        self.assertEqual(error_line(["building", "nothing matched"]), "nothing matched")
+
+
+class FailureDetailTests(TempHomeCase):
+    def test_failure_shows_error_not_spinner_debris(self):
+        step = ("printf 'src/app.ts:1:24 - error TS2307: Cannot find module x\\n\\nFound 1 error\\n\\n'; "
+                "printf '\\342\\240\\231\\033[1G\\033[0K\\n'; exit 2")
+        p = self.kinet("run", "-s", step)
+        self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+        self.assertIn("  src/app.ts:1:24 - error TS2307: Cannot find module x", p.stdout)
+        self.assertNotIn("\u2819", p.stdout)
+        p = self.kinet("status")
+        self.assertIn("  src/app.ts:1:24 - error TS2307: Cannot find module x", p.stdout)
+
+
 class StallTests(TempHomeCase):
     def test_stall_stops_quiet_step(self):
         t0 = time.time()
