@@ -1,0 +1,131 @@
+"""Shared helpers: every test gets its own temporary SUPERFLUID_HOME."""
+
+import glob
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SRC = os.path.join(ROOT, "src")
+if SRC not in sys.path:
+    sys.path.insert(0, SRC)
+
+
+class TempHomeCase(unittest.TestCase):
+    """Sets SUPERFLUID_HOME (in this process too) and a scratch work folder."""
+
+    def setUp(self):
+        self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="sfl-test-"))
+        self.home = os.path.join(self.tmp, "state")
+        self.work = os.path.join(self.tmp, "work")
+        os.makedirs(self.work)
+        self._old_home = os.environ.get("SUPERFLUID_HOME")
+        os.environ["SUPERFLUID_HOME"] = self.home
+        self.env = dict(os.environ)
+        self.env.update({
+            "SUPERFLUID_HOME": self.home,
+            "NO_COLOR": "1",
+            "PYTHONIOENCODING": "utf-8",
+            "PYTHONPATH": SRC,
+            "TZ": "UTC",
+        })
+        self.env.pop("XDG_STATE_HOME", None)
+        self._cleanup_pgids = []
+
+    def tearDown(self):
+        for pgid in self._cleanup_pgids:
+            try:
+                os.killpg(pgid, 9)
+            except OSError:
+                pass
+        if self._old_home is None:
+            os.environ.pop("SUPERFLUID_HOME", None)
+        else:
+            os.environ["SUPERFLUID_HOME"] = self._old_home
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    # Running the CLI ----------------------------------------------------
+
+    def argv(self, *args):
+        return [sys.executable, "-m", "superfluid_cli", *args]
+
+    def sfl(self, *args, cwd=None, timeout=60, env=None, input=None):
+        return subprocess.run(
+            self.argv(*args),
+            cwd=cwd or self.work,
+            env=env or self.env,
+            input=input,
+            stdin=None if input is not None else subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=timeout,
+            text=True,
+        )
+
+    def sfl_json(self, *args, **kw):
+        proc = self.sfl(*args, "--json", **kw)
+        try:
+            data = json.loads(proc.stdout)
+        except ValueError:
+            self.fail(f"stdout is not one JSON object:\n{proc.stdout!r}\nstderr:\n{proc.stderr}")
+        return proc, data
+
+    def spawn(self, *args, cwd=None):
+        return subprocess.Popen(
+            self.argv(*args),
+            cwd=cwd or self.work,
+            env=self.env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+
+    # Reading state ------------------------------------------------------
+
+    def state_files(self):
+        return sorted(glob.glob(os.path.join(self.home, "workflows", "*.json")))
+
+    def only_state(self):
+        files = self.state_files()
+        self.assertEqual(len(files), 1, files)
+        with open(files[0]) as f:
+            return json.load(f)
+
+    def wait_for(self, predicate, timeout=10.0, what="condition"):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            try:
+                value = predicate()
+            except (OSError, ValueError, IndexError, KeyError):
+                value = None
+            if value:
+                return value
+            time.sleep(0.05)
+        self.fail(f"timed out waiting for {what}")
+
+    def wait_running_pid(self, step_index=0):
+        """Wait until a step is running with a child PID recorded."""
+        def check():
+            files = self.state_files()
+            if not files:
+                return None
+            with open(files[0]) as f:
+                data = json.load(f)
+            step = data["steps"][step_index]
+            return step.get("pid") if step["status"] == "running" else None
+        pid = self.wait_for(check, what="step to start")
+        self._cleanup_pgids.append(pid)
+        return pid
+
+    def read_lines(self, name):
+        path = os.path.join(self.work, name)
+        if not os.path.exists(path):
+            return []
+        with open(path) as f:
+            return f.read().split()

@@ -1,0 +1,530 @@
+"""Workflow model, atomic JSON storage, locks and lifetime stats.
+
+Layout of the state folder:
+
+    workflows/<id>.json      the workflow (written atomically)
+    workflows/<id>.json.bak  the previous good version
+    workflows/<id>.lock      held with flock by whichever process runs it
+    stats.json               totals of time not rerun
+"""
+
+from __future__ import annotations
+
+import datetime as _dt
+import json
+import os
+import secrets
+import string
+from dataclasses import dataclass, field, fields
+from typing import Any, Dict, List, Optional, Tuple
+
+try:
+    import fcntl
+except ImportError:  # Windows: refused in cli.main before we get here
+    fcntl = None  # type: ignore
+
+from . import context
+
+SCHEMA = 1
+
+STEP_STATES = ("pending", "running", "done", "failed", "interrupted", "stalled", "skipped")
+WORKFLOW_STATES = ("running", "detached", "failed", "interrupted", "paused", "finished", "abandoned")
+CLOSED_STATES = ("finished", "abandoned")
+FILE_MODE = 0o600
+DIR_MODE = 0o700
+
+
+class SflError(Exception):
+    """An error shown to the user with a code (for JSON) and an exit status."""
+
+    def __init__(self, code: str, message: str, exit_code: int = 1, hint: Optional[str] = None):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.exit_code = exit_code
+        self.hint = hint
+
+
+class LockedError(SflError):
+    def __init__(self, wf_id: str, pid: Optional[int]):
+        who = f"another process (pid {pid})" if pid else "another process"
+        super().__init__(
+            "locked",
+            f"Workflow {wf_id} is being run by {who}.",
+            5,
+            "Wait for it to finish, or check on it with: sfl status",
+        )
+
+
+# ---------------------------------------------------------------------------
+# Paths
+
+
+def state_home() -> str:
+    explicit = os.environ.get("SUPERFLUID_HOME")
+    if explicit:
+        return os.path.abspath(os.path.expanduser(explicit))
+    xdg = os.environ.get("XDG_STATE_HOME")
+    if xdg and os.path.isabs(xdg):
+        return os.path.join(xdg, "superfluid")
+    return os.path.join(os.path.expanduser("~"), ".local", "state", "superfluid")
+
+
+def _ensure_dir(path: str) -> str:
+    if not os.path.isdir(path):
+        os.makedirs(path, mode=DIR_MODE, exist_ok=True)
+        os.chmod(path, DIR_MODE)
+    return path
+
+
+def workflows_dir(create: bool = False) -> str:
+    path = os.path.join(state_home(), "workflows")
+    if create:
+        _ensure_dir(state_home())
+        _ensure_dir(path)
+    return path
+
+
+def workflow_path(wf_id: str) -> str:
+    return os.path.join(workflows_dir(), wf_id + ".json")
+
+
+def lock_path(wf_id: str) -> str:
+    return os.path.join(workflows_dir(), wf_id + ".lock")
+
+
+# ---------------------------------------------------------------------------
+# Time and IDs
+
+
+def now_iso() -> str:
+    return _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def parse_iso(value: Optional[str]) -> Optional[_dt.datetime]:
+    if not value:
+        return None
+    try:
+        return _dt.datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=_dt.timezone.utc)
+    except ValueError:
+        return None
+
+
+_B36 = string.digits + string.ascii_lowercase
+
+
+def new_id() -> str:
+    stamp = _dt.datetime.now().strftime("%Y%m%d-%H%M")
+    while True:
+        wf_id = stamp + "-" + "".join(secrets.choice(_B36) for _ in range(4))
+        if not os.path.exists(workflow_path(wf_id)):
+            return wf_id
+
+
+# ---------------------------------------------------------------------------
+# Model
+
+
+def _to_dict(obj, always: Tuple[str, ...], skip: Tuple[str, ...] = ()) -> Dict[str, Any]:
+    out: Dict[str, Any] = {}
+    for f in fields(obj):
+        if f.name in ("extra",) or f.name in skip:
+            continue
+        value = getattr(obj, f.name)
+        if f.name not in always and (value is None or value is False or value == 0 and f.name == "attempts"):
+            continue
+        if isinstance(value, list) and value and hasattr(value[0], "to_dict"):
+            value = [v.to_dict() for v in value]
+        out[f.name] = value
+    out.update(obj.extra)
+    return out
+
+
+def _from_dict(cls, data: Dict[str, Any]):
+    names = {f.name for f in fields(cls)} - {"extra", "warnings"}
+    known = {k: v for k, v in data.items() if k in names}
+    extra = {k: v for k, v in data.items() if k not in names}
+    return cls(**known, extra=extra)
+
+
+@dataclass
+class Step:
+    n: int
+    cmd: str
+    status: str = "pending"
+    once: bool = False
+    exit: Optional[int] = None
+    started_at: Optional[str] = None
+    finished_at: Optional[str] = None
+    duration_s: Optional[float] = None
+    attempts: int = 0
+    pid: Optional[int] = None
+    boot_id: Optional[str] = None
+    started_once: bool = False
+    note: Optional[str] = None
+    stderr_tail: Optional[str] = None
+    context: Optional[Dict[str, str]] = None
+    # Effects of built-in steps, replayed when a workflow resumes.
+    set_cwd: Optional[str] = None
+    set_env: Optional[Dict[str, str]] = None
+    unsaved_env: Optional[List[str]] = None
+    extra: Dict[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return _to_dict(self, always=("n", "cmd", "status", "once"))
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "Step":
+        return _from_dict(cls, data)
+
+    def public(self) -> Dict[str, Any]:
+        """The step as shown in --json output."""
+        d = self.to_dict()
+        for k in ("pid", "boot_id", "set_env", "unsaved_env", "context"):
+            d.pop(k, None)
+        return d
+
+
+@dataclass
+class Workflow:
+    id: str
+    cwd: str
+    steps: List[Step]
+    state: str = "running"
+    created_at: str = ""
+    updated_at: str = ""
+    shell: str = "/bin/sh"
+    source: Optional[str] = None
+    env: Dict[str, str] = field(default_factory=dict)
+    env_unsaved: List[str] = field(default_factory=list)
+    context: Dict[str, str] = field(default_factory=dict)
+    runner: Dict[str, Any] = field(default_factory=lambda: {"pid": None, "detached": False})
+    edits: List[Dict[str, Any]] = field(default_factory=list)
+    extra: Dict[str, Any] = field(default_factory=dict)
+    # Not saved: problems noticed while loading (e.g. recovered from backup).
+    warnings: List[Dict[str, str]] = field(default_factory=list, repr=False)
+
+    @classmethod
+    def new(cls, cwd: str, commands: List[str], source: Optional[str], once: Optional[List[bool]] = None) -> "Workflow":
+        now = now_iso()
+        once = once or [False] * len(commands)
+        steps = [Step(n=i + 1, cmd=c, once=o) for i, (c, o) in enumerate(zip(commands, once))]
+        return cls(
+            id=new_id(), cwd=cwd, steps=steps, created_at=now, updated_at=now,
+            source=source, context=context.git_context(cwd),
+        )
+
+    def to_dict(self) -> Dict[str, Any]:
+        d: Dict[str, Any] = {"superfluid": SCHEMA}
+        d.update(_to_dict(self, always=tuple(f.name for f in fields(self)), skip=("warnings",)))
+        d["steps"] = [s.to_dict() for s in self.steps]
+        return d
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "Workflow":
+        data = dict(data)
+        data.pop("superfluid", None)
+        data["steps"] = [Step.from_dict(s) for s in data.get("steps", [])]
+        return _from_dict(cls, data)
+
+    def public(self) -> Dict[str, Any]:
+        return {
+            "id": self.id,
+            "state": self.state,
+            "cwd": self.cwd,
+            "created_at": self.created_at,
+            "updated_at": self.updated_at,
+            "steps": [s.public() for s in self.steps],
+        }
+
+    # Convenience -----------------------------------------------------------
+
+    @property
+    def closed(self) -> bool:
+        return self.state in CLOSED_STATES
+
+    def resume_step(self) -> Optional[Step]:
+        """First step that is not done or skipped."""
+        for s in self.steps:
+            if s.status not in ("done", "skipped"):
+                return s
+        return None
+
+    def problem_step(self) -> Optional[Step]:
+        for s in self.steps:
+            if s.status in ("failed", "interrupted", "stalled"):
+                return s
+        return None
+
+    def done_count(self) -> int:
+        return sum(1 for s in self.steps if s.status in ("done", "skipped"))
+
+
+# ---------------------------------------------------------------------------
+# Atomic JSON
+
+
+def _fsync_dir(path: str) -> None:
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
+def _write_file(path: str, data: bytes) -> None:
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, FILE_MODE)
+    try:
+        os.fchmod(fd, FILE_MODE)
+        view = memoryview(data)
+        while view:
+            written = os.write(fd, view)
+            view = view[written:]
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _read_json(path: str) -> Dict[str, Any]:
+    with open(path, "rb") as f:
+        data = json.loads(f.read().decode("utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError("not a JSON object")
+    return data
+
+
+def atomic_write_json(path: str, obj: Dict[str, Any]) -> None:
+    """Write tmp, fsync, keep the current good version as .bak, rename over."""
+    data = (json.dumps(obj, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+    tmp = path + ".tmp"
+    _write_file(tmp, data)
+    if os.path.exists(path):
+        try:
+            with open(path, "rb") as f:
+                current = f.read()
+            json.loads(current.decode("utf-8"))  # only back up a good file
+        except (OSError, ValueError):
+            current = None
+        if current is not None:
+            _write_file(path + ".bak.tmp", current)
+            os.replace(path + ".bak.tmp", path + ".bak")
+    os.replace(tmp, path)
+    _fsync_dir(os.path.dirname(path))
+
+
+# ---------------------------------------------------------------------------
+# Locks
+
+
+class WorkflowLock:
+    """Exclusive flock on <id>.lock, held for the whole run."""
+
+    def __init__(self, wf_id: str):
+        self.wf_id = wf_id
+        self.fd: Optional[int] = None
+
+    def acquire(self) -> "WorkflowLock":
+        workflows_dir(create=True)
+        fd = os.open(lock_path(self.wf_id), os.O_RDWR | os.O_CREAT, FILE_MODE)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            os.close(fd)
+            raise LockedError(self.wf_id, lock_holder(self.wf_id))
+        os.ftruncate(fd, 0)
+        os.write(fd, str(os.getpid()).encode())
+        self.fd = fd
+        return self
+
+    def release(self) -> None:
+        if self.fd is not None:
+            try:
+                fcntl.flock(self.fd, fcntl.LOCK_UN)
+            finally:
+                os.close(self.fd)
+                self.fd = None
+
+    def __enter__(self) -> "WorkflowLock":
+        return self.acquire()
+
+    def __exit__(self, *exc) -> None:
+        self.release()
+
+
+def lock_holder(wf_id: str) -> Optional[int]:
+    try:
+        with open(lock_path(wf_id)) as f:
+            return int(f.read().strip() or 0) or None
+    except (OSError, ValueError):
+        return None
+
+
+# ---------------------------------------------------------------------------
+# Load and save
+
+
+def save(wf: Workflow) -> None:
+    wf.updated_at = now_iso()
+    workflows_dir(create=True)
+    atomic_write_json(workflow_path(wf.id), wf.to_dict())
+
+
+def _read_with_backup(path: str, wf_id: str) -> Tuple[Dict[str, Any], List[Dict[str, str]]]:
+    try:
+        return _read_json(path), []
+    except (OSError, ValueError) as first_error:
+        if isinstance(first_error, FileNotFoundError):
+            raise SflError("no_workflow", f"No workflow with id {wf_id}.", 3, "See past runs with: sfl history")
+        try:
+            data = _read_json(path + ".bak")
+        except (OSError, ValueError):
+            raise SflError(
+                "state_damaged",
+                f"The saved state for workflow {wf_id} is damaged and has no usable backup.",
+                1,
+                f"The file is {path}",
+            )
+        return data, [{
+            "code": "recovered_from_backup",
+            "message": f"The state file for {wf_id} was damaged; loaded the previous saved version instead.",
+        }]
+
+
+def _check_schema(data: Dict[str, Any], wf_id: str) -> None:
+    version = data.get("superfluid")
+    if version != SCHEMA:
+        raise SflError(
+            "unsupported_state_version",
+            f"Workflow {wf_id} was saved in a format this version of Superfluid does not know "
+            f"(format {version!r}, expected {SCHEMA}).",
+            1,
+            "Upgrade Superfluid, or start a new workflow.",
+        )
+
+
+def _repair_running(wf: Workflow) -> bool:
+    """Mark steps left 'running' by a runner that is gone. Returns True if changed."""
+    changed = False
+    for s in wf.steps:
+        if s.status == "running":
+            s.status = "interrupted"
+            s.note = "outcome unknown"
+            s.pid = None
+            changed = True
+    if wf.state in ("running", "detached"):
+        wf.state = "interrupted"
+        changed = True
+    if changed:
+        wf.runner["pid"] = None
+    return changed
+
+
+def _looks_live(wf: Workflow) -> bool:
+    return wf.state in ("running", "detached") or any(s.status == "running" for s in wf.steps)
+
+
+def load(wf_id: str, holding_lock: bool = False) -> Workflow:
+    """Load a workflow. Steps left running by a dead runner become interrupted.
+
+    If the caller holds the workflow's lock, any 'running' step is stale by
+    definition. Otherwise the lock is probed: if nobody holds it, the runner
+    is gone (whether it died, was killed, or the machine restarted).
+    """
+    path = workflow_path(wf_id)
+    data, warnings = _read_with_backup(path, wf_id)
+    _check_schema(data, wf_id)
+    wf = Workflow.from_dict(data)
+    if _looks_live(wf):
+        if holding_lock:
+            if _repair_running(wf):
+                save(wf)
+        else:
+            probe = WorkflowLock(wf_id)
+            try:
+                probe.acquire()
+            except LockedError:
+                # Someone holds the lock. Only a different boot or a dead PID
+                # (impossible while the lock is held) would mean it is stale.
+                pass
+            else:
+                try:
+                    data2, warnings2 = _read_with_backup(path, wf_id)
+                    _check_schema(data2, wf_id)
+                    wf = Workflow.from_dict(data2)
+                    warnings = warnings or warnings2
+                    if _repair_running(wf):
+                        save(wf)
+                finally:
+                    probe.release()
+    wf.warnings = warnings
+    return wf
+
+
+def list_ids() -> List[str]:
+    d = workflows_dir()
+    try:
+        names = os.listdir(d)
+    except OSError:
+        return []
+    return sorted((n[:-5] for n in names if n.endswith(".json")), reverse=True)
+
+
+def load_all() -> List[Workflow]:
+    """Every readable workflow, newest first. Unreadable ones are skipped."""
+    out = []
+    for wf_id in list_ids():
+        try:
+            out.append(load(wf_id))
+        except SflError:
+            continue
+    out.sort(key=lambda w: (w.created_at, w.id), reverse=True)
+    return out
+
+
+def find_current(cwd: str) -> Optional[Workflow]:
+    """Newest workflow for this directory that is not finished or abandoned."""
+    for wf in load_all():
+        if not wf.closed and context.same_dir(wf.cwd, cwd):
+            return wf
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Lifetime stats
+
+
+def stats_path() -> str:
+    return os.path.join(state_home(), "stats.json")
+
+
+def record_finish(wf: Workflow, saved_s: float) -> None:
+    """Add a finished workflow's time-not-rerun to stats.json."""
+    _ensure_dir(state_home())
+    lock_fd = os.open(os.path.join(state_home(), "stats.lock"), os.O_RDWR | os.O_CREAT, FILE_MODE)
+    try:
+        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+        stats = read_stats()
+        stats["finished"].append({
+            "at": now_iso(),
+            "id": wf.id,
+            "saved_s": round(saved_s, 1),
+            "repairs": len(wf.edits),
+        })
+        atomic_write_json(stats_path(), stats)
+    finally:
+        os.close(lock_fd)
+
+
+def read_stats() -> Dict[str, Any]:
+    try:
+        data = _read_json(stats_path())
+        if data.get("superfluid") == SCHEMA and isinstance(data.get("finished"), list):
+            return data
+    except (OSError, ValueError):
+        pass
+    return {"superfluid": SCHEMA, "finished": []}
