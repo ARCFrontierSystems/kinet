@@ -622,6 +622,41 @@ class Engine:
         )
 
 
+def notify(message: str, title: str = "Superfluid") -> None:
+    """Desktop notification (macOS: osascript, Linux: notify-send). Silently
+    does nothing if neither is available. Text is passed as arguments, never
+    pasted into a script."""
+    import shutil
+
+    if sys.platform == "darwin" and shutil.which("osascript"):
+        argv = ["osascript", "-e", "on run argv", "-e",
+                "display notification (item 1 of argv) with title (item 2 of argv)", "-e", "end run",
+                message, title]
+    elif shutil.which("notify-send"):
+        argv = ["notify-send", "--", title, message]
+    else:
+        return
+    try:
+        subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                       timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def notify_outcome(wf: Workflow, outcome: "Outcome") -> None:
+    where = context.short_path(wf.cwd)
+    problem = wf.problem_step()
+    if wf.state == "finished":
+        message = f"Finished {len(wf.steps)} step{'s' if len(wf.steps) != 1 else ''} in {where}"
+    elif problem is not None and problem.status == "failed":
+        message = f"Step {problem.n} failed in {where}: {problem.cmd} (exit {problem.exit})"
+    elif problem is not None and problem.status == "stalled":
+        message = f"Step {problem.n} stalled in {where}: {problem.cmd}"
+    else:
+        message = f"Workflow {wf.state} in {where}"
+    notify(message)
+
+
 def _isatty(stream) -> bool:
     try:
         return stream.isatty()

@@ -110,7 +110,7 @@ class JsonContractTests(TempHomeCase):
             (("continue",), 3, "no_workflow"),
             (("run", "a || b"), 2, "unsupported_syntax"),
             (("run",), 2, "usage_error"),
-            (("bogus",), 2, "usage_error"),
+            (("bogus",), 2, "unknown_command"),
             (("status", "--id", "20200101-0000-zzzz"), 3, "no_workflow"),
         ]
         for args, code, err in cases:

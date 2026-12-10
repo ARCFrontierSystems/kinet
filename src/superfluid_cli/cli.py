@@ -16,16 +16,57 @@ from typing import Any, Callable, Dict, List, Optional
 
 from . import __version__
 
-EXAMPLES = """\
-examples:
-  sfl run 'npm install && npm run build && npm test'
-  sfl continue                 pick up at the step that failed
-  sfl fix                      edit the failed step, then continue
-  sfl skip                     skip the failed step, then continue
-  sfl status                   see every step
+# Every command: name, aliases, help group, one-line summary, examples.
+# Help screens, typo correction and shell completions all read this list.
+COMMANDS = [
+    ("run", ["start"], "run", "Start a workflow: run steps in order, saving progress after each",
+     ["sfl run 'npm install && npm run build && npm test'",
+      "sfl run -s 'npm ci' -s 'npm test' -o 'npm publish'",
+      "sfl run --detach 'make data && make train'"]),
+    ("continue", ["resume", "go"], "run", "Pick up from the first step that is not done",
+     ["sfl continue", "sfl continue --id 20261210-1432-k7q2"]),
+    ("status", ["st"], "run", "Show every step: state, time, failure, what to do next",
+     ["sfl status", "sfl status --json"]),
+    ("log", [], "run", "Print a step's saved output", ["sfl log", "sfl log 2"]),
+    ("pause", ["stop"], "run", "Stop a running workflow after its current step (from any terminal)",
+     ["sfl pause"]),
+    ("replace", ["fix", "edit"], "repair", "Change a step's command, then continue",
+     ["sfl fix", "sfl replace 2 'npm run build:prod'"]),
+    ("insert", ["add"], "repair", "Add a step, then continue",
+     ["sfl insert --before 2 'npm ci'", "sfl insert --after 3 'npm run lint'"]),
+    ("skip", [], "repair", "Skip a step, then continue", ["sfl skip", "sfl skip 3 --no-run"]),
+    ("retry", ["again"], "repair", "Run the failed step again, then continue",
+     ["sfl retry", "sfl retry --times 3 --delay 10s"]),
+    ("rerun", ["invalidate"], "repair", "Mark step N and later steps to run again",
+     ["sfl rerun 1", "sfl rerun 4 --force-once"]),
+    ("undo", [], "repair", "Reverse the last replace, insert, skip or rerun", ["sfl undo"]),
+    ("history", ["ls"], "manage", "Recent workflows; --stats adds time not rerun",
+     ["sfl history", "sfl history --stats"]),
+    ("abandon", [], "manage", "Close the workflow without running more", ["sfl abandon"]),
+    ("clean", [], "manage", "Delete old finished and abandoned workflows",
+     ["sfl clean", "sfl clean --older-than 7d --dry-run"]),
+    ("doctor", [], "manage", "Check the installation", ["sfl doctor"]),
+    ("prompt", [], "shell", "Short status for your shell prompt, e.g. ✗ 2/3",
+     ["sfl prompt", "PS1='$(sfl prompt) '\"$PS1\"      (bash; zsh: setopt prompt_subst)"]),
+    ("completions", [], "shell", "Print a tab-completion script for bash, zsh or fish",
+     ["eval \"$(sfl completions zsh)\"       (add to ~/.zshrc)",
+      "eval \"$(sfl completions bash)\"      (add to ~/.bashrc)",
+      "sfl completions fish > ~/.config/fish/completions/sfl.fish"]),
+    ("help", [], "shell", "Examples-first help", ["sfl help", "sfl help all", "sfl help fix"]),
+]
+GROUPS = [("run", "Run and check"), ("repair", "Repair"), ("manage", "Manage"), ("shell", "Shell")]
+STEP_VERBS = ("retry", "again", "skip", "replace", "fix", "edit", "rerun", "invalidate", "log")
 
-Steps are split only on &&. Quote the whole sequence.
-"""
+
+def command_info(name: str):
+    for entry in COMMANDS:
+        if name == entry[0] or name in entry[1]:
+            return entry
+    return None
+
+
+def all_verbs() -> List[str]:
+    return [v for name, aliases, *_ in COMMANDS for v in [name] + aliases]
 
 
 # ---------------------------------------------------------------------------
@@ -71,10 +112,23 @@ def _cancelled():
 
 
 class _Parser(argparse.ArgumentParser):
+    sfl_name: Optional[str] = None  # set on command parsers
+
     def error(self, message):  # never print usage and exit; let main decide
         from .state import SflError
 
-        raise SflError("usage_error", message[0].upper() + message[1:] + ".", 2, f"See: {self.prog} --help")
+        hint = f"See: sfl help {self.sfl_name}" if self.sfl_name else "See: sfl help"
+        raise SflError("usage_error", message[0].upper() + message[1:] + ".", 2, hint)
+
+    def print_help(self, file=None):
+        from . import render
+
+        style = _styles()[0]
+        if self.sfl_name:
+            lines = render.command_help(style, command_info(self.sfl_name), self.format_help())
+        else:
+            lines = render.main_help(style)
+        render.emit(lines, file)
 
 
 class _StepAction(argparse.Action):
@@ -99,6 +153,8 @@ def _shared() -> argparse.ArgumentParser:
 
 
 def _limit_flags(p: argparse.ArgumentParser) -> None:
+    """Options for every command that runs steps."""
+    p.add_argument("--notify", action="store_true", help="show a desktop notification when it stops")
     p.add_argument("--stall", metavar="DURATION",
                    help="stop a step after this long with no output (default 10m; 'off' to disable)")
     p.add_argument("--timeout", metavar="DURATION", help="stop a step after this long in total (default: none)")
@@ -112,26 +168,20 @@ def _repair_flags(p: argparse.ArgumentParser, no_run: bool = True) -> None:
 
 def build_parser() -> argparse.ArgumentParser:
     shared = _shared()
-    p = _Parser(
-        prog="sfl",
-        description="Superfluid — Keep moving. A resilient command runner for humans and AI.",
-        epilog=EXAMPLES,
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        parents=[shared],
-    )
+    p = _Parser(prog="sfl", parents=[shared], add_help=True)
     p.add_argument("--version", action="version", version=f"superfluid {__version__}")
     sub = p.add_subparsers(dest="verb", metavar="<command>", parser_class=_Parser)
-    raw = argparse.RawDescriptionHelpFormatter
+    p.sfl_commands = {}  # type: ignore[attr-defined]
 
-    def add(name, aliases, help_text, description, epilog, func):
-        sp = sub.add_parser(name, aliases=aliases, parents=[shared], help=help_text, description=description,
-                            epilog=epilog, formatter_class=raw)
+    def add(name, func):
+        _, aliases, _, summary, _ = command_info(name)
+        sp = sub.add_parser(name, aliases=aliases, parents=[shared], help=summary, prog=f"sfl {name}")
+        sp.sfl_name = name
         sp.set_defaults(func=func, canonical=name)
+        p.sfl_commands[name] = sp  # type: ignore[attr-defined]
         return sp
 
-    run = add("run", ["start"], "start a workflow", "Run steps in order, saving progress after each one.",
-              "examples:\n  sfl run 'npm install && npm run build && npm test'\n"
-              "  sfl run -s 'npm ci' -s 'npm test' -o 'npm publish'\n  sfl run --dry-run 'a && b'\n", cmd_run)
+    run = add("run", cmd_run)
     run.add_argument("text", nargs="*", metavar="'CMD && CMD'", help="steps as one quoted string, split on &&")
     run.add_argument("-s", "--step", dest="steps", action=_StepAction, const=False, metavar="CMD",
                      help="add one step as written (not split); repeat for more")
@@ -141,37 +191,18 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--detach", action="store_true", help="run in the background; safe to close the terminal")
     _limit_flags(run)
 
-    cont = add("continue", ["resume", "go"], "resume from the first step not done",
-               "Resume from the first step that is not done or skipped.",
-               "examples:\n  sfl continue\n  sfl continue --id 20261210-1432-k7q2\n", cmd_continue)
-    _limit_flags(cont)
+    _limit_flags(add("continue", cmd_continue))
+    add("status", cmd_status)
+    log = add("log", cmd_log)
+    log.add_argument("step", nargs="?", type=int, metavar="N")
+    add("pause", cmd_pause)
 
-    retry = add("retry", ["again"], "run the failed step again, then continue",
-                "Run the failed step (or step N) again, then continue. Retries more than once only if asked.",
-                "examples:\n  sfl retry\n  sfl retry 3\n  sfl retry --times 3 --delay 10s\n", cmd_retry)
-    retry.add_argument("step", nargs="?", type=int, metavar="N")
-    retry.add_argument("--times", type=int, default=1, metavar="K", help="try up to K times (default 1)")
-    retry.add_argument("--delay", default=None, metavar="DURATION", help="wait between tries, e.g. 10s, 2m")
-    _repair_flags(retry)
-    _limit_flags(retry)
-
-    skip = add("skip", [], "skip a step, then continue", "Mark the failed step (or step N) skipped, then continue.",
-               "examples:\n  sfl skip\n  sfl skip 3 --no-run\n", cmd_skip)
-    skip.add_argument("step", nargs="?", type=int, metavar="N")
-    _repair_flags(skip)
-    _limit_flags(skip)
-
-    replace = add("replace", ["fix", "edit"], "change a step's command, then continue",
-                  "Swap the failed step's (or step N's) command, then continue. "
-                  "With no command, edit the old one in place.",
-                  "examples:\n  sfl fix\n  sfl replace 2 'npm run build:prod'\n  sfl replace 'npm ci'\n",
-                  cmd_replace)
+    replace = add("replace", cmd_replace)
     replace.add_argument("words", nargs="*", metavar="[N] ['CMD']")
     _repair_flags(replace)
     _limit_flags(replace)
 
-    insert = add("insert", ["add"], "add a step, then continue", "Add a step before or after step N, then continue.",
-                 "examples:\n  sfl insert --before 2 'npm ci'\n  sfl insert --after 3 'npm run lint'\n", cmd_insert)
+    insert = add("insert", cmd_insert)
     insert.add_argument("words", nargs="*", metavar="'CMD'")
     where = insert.add_mutually_exclusive_group()
     where.add_argument("--before", type=int, metavar="N")
@@ -179,37 +210,43 @@ def build_parser() -> argparse.ArgumentParser:
     _repair_flags(insert)
     _limit_flags(insert)
 
-    rerun = add("rerun", ["invalidate"], "mark step N and later steps to run again",
-                "Mark step N and every later step pending, so `sfl continue` runs them again.",
-                "examples:\n  sfl rerun 1\n  sfl rerun 4 --force-once\n", cmd_rerun)
+    skip = add("skip", cmd_skip)
+    skip.add_argument("step", nargs="?", type=int, metavar="N")
+    _repair_flags(skip)
+    _limit_flags(skip)
+
+    retry = add("retry", cmd_retry)
+    retry.add_argument("step", nargs="?", type=int, metavar="N")
+    retry.add_argument("--times", type=int, default=1, metavar="K", help="try up to K times (default 1)")
+    retry.add_argument("--delay", default=None, metavar="DURATION", help="wait between tries, e.g. 10s, 2m")
+    _repair_flags(retry)
+    _limit_flags(retry)
+
+    rerun = add("rerun", cmd_rerun)
     rerun.add_argument("step", type=int, metavar="N")
     rerun.add_argument("--force-once", action="store_true", help="allow run-once steps to start again (asks first)")
     _repair_flags(rerun, no_run=False)
 
-    undo = add("undo", [], "reverse the last replace/insert/skip/rerun",
-               "Reverse the most recent replace, insert, skip or rerun.", "examples:\n  sfl undo\n", cmd_undo)
-    _repair_flags(undo, no_run=False)
+    _repair_flags(add("undo", cmd_undo), no_run=False)
 
-    add("status", ["st"], "show every step", "Show every step: state, duration, failure and what to do next.",
-        "examples:\n  sfl status\n  sfl status --json\n", cmd_status)
-    log = add("log", [], "print a step's saved output", "Print the saved output of step N (default: the step "
-              "running now, else the one that failed).", "examples:\n  sfl log\n  sfl log 2\n", cmd_log)
-    log.add_argument("step", nargs="?", type=int, metavar="N")
-    add("pause", ["stop"], "stop a running workflow after its current step",
-        "Ask a running workflow, from any terminal, to stop after the step it is running.",
-        "examples:\n  sfl pause\n  sfl pause --id 20261210-1610-p4c1\n", cmd_pause)
-    add("abandon", [], "close the workflow without running more",
-        "Close the current workflow. It stays in history but will not run again.",
-        "examples:\n  sfl abandon\n", cmd_abandon)
-    clean = add("clean", [], "delete old finished and abandoned workflows",
-                "Delete the saved state and logs of finished or abandoned workflows not changed for a while.",
-                "examples:\n  sfl clean\n  sfl clean --older-than 7d --dry-run\n", cmd_clean)
+    hist = add("history", cmd_history)
+    hist.add_argument("--stats", action="store_true", help="add totals of time not rerun")
+    add("abandon", cmd_abandon)
+    clean = add("clean", cmd_clean)
     clean.add_argument("--older-than", default="30d", metavar="DURATION", help="default 30d")
     clean.add_argument("--dry-run", action="store_true", help="list what would be deleted")
-    add("doctor", [], "check the installation", "Check the install, state folder, permissions, stale locks "
-        "and Python version.", "examples:\n  sfl doctor\n", cmd_doctor)
-    add("history", ["ls"], "recent workflows", "List recent workflows, newest first.",
-        "examples:\n  sfl history\n", cmd_history)
+    add("doctor", cmd_doctor)
+    add("prompt", cmd_prompt)
+    comp = add("completions", cmd_completions)
+    comp.add_argument("shell", choices=["bash", "zsh", "fish"])
+    hlp = add("help", cmd_help)
+    hlp.add_argument("topic", nargs="?", metavar="COMMAND|all")
+
+    hidden = sub.add_parser("__complete", parents=[shared])  # used by the completion scripts
+    hidden.add_argument("what", choices=["verbs", "steps", "ids", "flags"])
+    hidden.add_argument("arg", nargs="?")
+    hidden.add_argument("--describe", action="store_true")
+    hidden.set_defaults(func=cmd_complete, canonical="__complete")
     return p
 
 
@@ -367,10 +404,19 @@ def _execute(args, command: str, wf, header_lines: List[str], explicit: bool, re
     engine.ui = ui
     outcome = engine.run(retry_step=retry_step, times=times, delay=delay)
     outcome.warnings[:0] = pre_warnings
+    if getattr(args, "notify", False):
+        runner.notify_outcome(wf, outcome)
+    problem = wf.problem_step()
+    offer = (menu.interactive(json_mode) and not getattr(args, "no_menu", False)
+             and outcome.refused_step is None and wf.state == "failed"
+             and problem is not None and problem.status in ("failed", "stalled"))
+    args.offer_menu = offer
+    args.wf_id_ran = wf.id
     if json_mode:
         jsonout.emit(jsonout.run_result(command, wf, outcome, explicit_id=bool(hint)))
     else:
-        render.emit(render.after_run(out_style, wf, outcome, hint))
+        render.emit(render.after_run(out_style, wf, outcome, hint,
+                                     menu=offer or getattr(args, "menu_follows", False)))
     return outcome.exit_code
 
 
@@ -689,6 +735,8 @@ def _run_detached(args, wf, lock) -> int:
         try:
             outcome = runner.Engine(wf, runner.UI(), json_mode=False, terminal=False, echo=False,
                                     detached=True).run()
+            if getattr(args, "notify", False):
+                runner.notify_outcome(wf, outcome)
             print(f"finished with exit code {outcome.exit_code}; state {wf.state}", flush=True)
             return outcome.exit_code
         finally:
@@ -954,32 +1002,131 @@ def cmd_status(args) -> int:
     return 0
 
 
+def _stats():
+    """Totals from stats.json: this calendar month (local time) and all time."""
+    import datetime as _dt
+
+    from . import state
+
+    now = _dt.datetime.now().astimezone()
+    month = {"workflows": 0, "repairs": 0, "saved_s": 0.0}
+    total = {"workflows": 0, "repairs": 0, "saved_s": 0.0}
+    for e in state.read_stats()["finished"]:
+        when = state.parse_iso(e.get("at"))
+        for bucket in (total, month) if when and when.astimezone().strftime("%Y-%m") == now.strftime("%Y-%m") \
+                else (total,):
+            bucket["workflows"] += 1
+            bucket["repairs"] += int(e.get("repairs") or 0)
+            bucket["saved_s"] += float(e.get("saved_s") or 0.0)
+    for b in (month, total):
+        b["saved_s"] = round(b["saved_s"], 1)
+    return month, total
+
+
 def cmd_history(args, limit: int = 20) -> int:
     from . import jsonout, render, state
 
     workflows = state.load_all()[:limit]
+    stats = _stats() if getattr(args, "stats", False) else None
     if _json(args):
-        jsonout.emit({
+        out = {
             "superfluid": jsonout.SCHEMA, "ok": True, "command": "history",
             "workflows": [{
                 "id": w.id, "state": w.state, "cwd": w.cwd, "steps_done": w.done_count(),
                 "steps_total": len(w.steps), "created_at": w.created_at, "updated_at": w.updated_at,
             } for w in workflows],
             "warnings": [], "next": [],
-        })
+        }
+        if stats:
+            out["stats"] = {"this_month": stats[0], "all_time": stats[1], "estimate": True}
+        jsonout.emit(out)
     else:
         out_style, _ = _styles()
-        render.emit(render.history(out_style, workflows))
+        lines = render.history(out_style, workflows)
+        if stats:
+            lines = render.stats_lines(out_style, *stats) + [""] + lines
+        render.emit(lines)
+    return 0
+
+
+def cmd_help(args) -> int:
+    from . import render, state
+
+    style = _styles()[0]
+    topic = getattr(args, "topic", None)
+    if not topic:
+        render.emit(render.main_help(style))
+    elif topic == "all":
+        render.emit(render.help_all(style, COMMANDS, GROUPS))
+    else:
+        info = command_info(topic)
+        if info is None:
+            raise state.SflError("usage_error", f"Superfluid has no command '{topic}'.", 2, "See every command: sfl help all")
+        parser = build_parser().sfl_commands[info[0]]  # type: ignore[attr-defined]
+        render.emit(render.command_help(style, info, parser.format_help()))
+    return 0
+
+
+def cmd_prompt(args) -> int:
+    """Never fails and never prompts: it runs inside the shell prompt."""
+    from . import render, state
+
+    try:
+        wf = state.find_current(os.getcwd())
+        text = render.prompt_segment(render.Style(sys.stdout), wf)
+    except Exception:  # noqa: BLE001 - a broken prompt is worse than an empty one
+        text = ""
+    if text:
+        print(text)
+    return 0
+
+
+def cmd_completions(args) -> int:
+    from importlib import resources
+
+    script = resources.files(__package__).joinpath("completions", f"sfl.{args.shell}").read_text(encoding="utf-8")
+    sys.stdout.write(script)
+    return 0
+
+
+def cmd_complete(args) -> int:
+    """Hidden helper for the completion scripts. Quiet and fast; never fails."""
+    from . import render, state
+
+    out: List[str] = []
+    try:
+        if args.what == "verbs":
+            for name, aliases, _, summary, _ in COMMANDS:
+                for v in [name] + aliases:
+                    out.append(f"{v}\t{summary}" if args.describe else v)
+        elif args.what == "steps":
+            wf = state.find_current(os.getcwd()) if not getattr(args, "id", None) else state.load(args.id)
+            if wf is not None:
+                out = [f"{s.n}\t{render.one_line(s.cmd)}" for s in wf.steps]
+        elif args.what == "ids":
+            out = [w.id for w in state.load_all()[:20]]
+        elif args.what == "flags" and args.arg:
+            info = command_info(args.arg)
+            if info is not None:
+                parser = build_parser().sfl_commands[info[0]]  # type: ignore[attr-defined]
+                out = sorted({o for a in parser._actions for o in a.option_strings if o.startswith("--")})
+    except Exception:  # noqa: BLE001
+        out = []
+    if out:
+        sys.stdout.write("\n".join(out) + "\n")
     return 0
 
 
 def cmd_default(args) -> int:
-    """Bare `sfl`: status of the waiting workflow, or how to start one."""
-    from . import jsonout, render, state
+    """Bare `sfl`: a guided menu in a terminal; otherwise status or how to start."""
+    from . import jsonout, menu, render, state
 
     if getattr(args, "id", None):
-        return cmd_status(args)
-    wf = state.find_current(os.getcwd())
+        wf = state.load(args.id)
+    else:
+        wf = state.find_current(os.getcwd())
+    if wf is not None and menu.interactive(_json(args)) and not state.is_locked(wf.id) and not wf.closed:
+        return _guided_menu(args, wf)
     if wf is not None:
         return cmd_status(args)
     if _json(args):
@@ -992,13 +1139,202 @@ def cmd_default(args) -> int:
 
 
 # ---------------------------------------------------------------------------
+# Key menus (mockups 2 and 10). Each choice runs the same command a user
+# could type, with menus inside it turned off; this loop shows the next one.
+
+
+def _run_sub(parent, argv: List[str]) -> int:
+    from . import parser as step_parser
+    from . import render
+    from .state import SflError
+
+    if getattr(parent, "notify", False) and argv[0] in ("continue", "replace", "insert", "skip", "retry"):
+        argv = argv + ["--notify"]
+    err_style = _styles()[1]
+    try:
+        sub_args = build_parser().parse_args(argv)
+        sub_args.raw_argv = argv
+        sub_args.no_menu = True
+        sub_args.menu_follows = True
+        return sub_args.func(sub_args)
+    except step_parser.ParseError as e:
+        render.emit(render.parse_error(err_style, e), sys.stderr)
+        return 2
+    except SflError as e:
+        render.emit(e.lines if e.lines else render.error(err_style, e), sys.stderr)
+        return e.exit_code
+
+
+def _ask_new_step(n: int) -> Optional[str]:
+    from . import menu
+
+    print(f"Insert a step before step {n} (Enter to add and continue, Ctrl+C to cancel):", flush=True)
+    try:
+        text = menu.edit_line("> ", "")
+    except KeyboardInterrupt:
+        return None
+    return (text or "").strip() or None
+
+
+def _menu_action(args, wf, key: str) -> Optional[int]:
+    """Run a menu choice. Returns an exit code, or None to show the menu again."""
+    from . import state
+
+    step = wf.problem_step() or wf.resume_step()
+    n = str(step.n) if step is not None else None
+    ident = ["--id", wf.id]
+    if key == "c":
+        return _run_sub(args, ["continue"] + ident)
+    if key == "r" and n:
+        return _run_sub(args, ["replace", n] + ident)
+    if key == "s" and n:
+        return _run_sub(args, ["skip", n] + ident)
+    if key == "i" and n:
+        text = _ask_new_step(step.n)
+        return None if text is None else _run_sub(args, ["insert", "--before", n] + ident + ["--", text])
+    if key == "u" and wf.edits:
+        _run_sub(args, ["undo"] + ident)
+        return None
+    if key == "l":
+        try:
+            _run_sub(args, ["log"] + ([n] if n else []) + ident)
+        except state.SflError:
+            pass
+        return None
+    if key == "h":
+        _run_sub(args, ["history"])
+        return None
+    if key == "?":
+        _run_sub(args, ["help", "all"])
+        return None
+    return None
+
+
+def _after_action(args, wf_id: str, code: int) -> int:
+    """After a menu choice ran steps: offer the failure menu again if it failed."""
+    from . import menu, state
+
+    try:
+        wf = state.load(wf_id)
+    except state.SflError:
+        return code
+    problem = wf.problem_step()
+    if wf.state == "failed" and problem is not None and problem.status in ("failed", "stalled") \
+            and menu.interactive() and code not in (4, 7, 130, 143):
+        return _failure_menu(args, wf_id, code)
+    return code
+
+
+def _failure_menu(args, wf_id: str, code: int) -> int:
+    from . import menu, render, state
+
+    style = _styles()[0]
+    keys = [("c", "continue"), ("r", "replace"), ("i", "insert"), ("s", "skip"), ("l", "log"), ("q", "quit")]
+    while True:
+        print("", flush=True)
+        print(render.failure_menu(style, keys), flush=True)
+        key = menu.read_key("> ")
+        if key == "q":
+            return code
+        wf = state.load(wf_id)
+        if key not in dict(keys):
+            continue
+        result = _menu_action(args, wf, key)
+        if result is not None:
+            return _after_action(args, wf_id, result)
+
+
+def _guided_menu(args, wf) -> int:
+    from . import menu, render
+
+    style = _styles()[0]
+    while True:
+        step = wf.problem_step() or wf.resume_step()
+        keys = []
+        if step is not None:
+            keys += [("c", f"Continue from step {step.n}"), ("r", f"Replace step {step.n}"),
+                     ("i", f"Insert a step before {step.n}"), ("s", f"Skip step {step.n}")]
+            if step.log:
+                keys.append(("l", f"Show step {step.n}'s output"))
+        else:
+            keys.append(("c", "Finish the workflow"))
+        if wf.edits:
+            keys.append(("u", "Undo the last repair"))
+        keys += [("h", "History"), ("?", "All commands"), ("q", "Quit")]
+        render.emit(render.guided_menu(style, wf, keys))
+        key = menu.read_key("Choose: ")
+        if key == "q":
+            return 0
+        if key not in dict(keys):
+            from . import state
+
+            wf = state.load(wf.id)
+            continue
+        result = _menu_action(args, wf, key)
+        if result is not None:
+            return _after_action(args, wf.id, result)
+        from . import state
+
+        print("", flush=True)
+        wf = state.load(wf.id)
+
+
+# ---------------------------------------------------------------------------
+
+
+def _verb_index(argv: List[str]) -> Optional[int]:
+    """Position of the command word (skipping top-level options)."""
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a == "--id":
+            i += 2
+            continue
+        if a == "--":
+            return i + 1 if i + 1 < len(argv) else None
+        if not a.startswith("-"):
+            return i
+        i += 1
+    return None
 
 
 def _guess_command(argv: List[str]) -> Optional[str]:
-    for a in argv:
-        if not a.startswith("-"):
-            return a
-    return None
+    i = _verb_index(argv)
+    return argv[i] if i is not None else None
+
+
+def _correct_typo(argv: List[str], json_mode: bool) -> List[str]:
+    """Mockup 13: suggest the closest command; never run a guess without asking."""
+    import difflib
+    import shlex
+    import shutil
+
+    from . import menu
+    from .state import SflError
+
+    i = _verb_index(argv)
+    if i is None:
+        return argv
+    word = argv[i]
+    verbs = all_verbs()
+    if word in verbs or word == "__complete":
+        return argv
+    guess = difflib.get_close_matches(word, verbs, n=1, cutoff=0.75)
+    if guess:
+        question = f"Superfluid has no command '{word}'. Did you mean {guess[0]}?"
+        if menu.interactive(json_mode):
+            if menu.ask_yes_no(question, default=True):
+                return argv[:i] + [guess[0]] + argv[i + 1:]
+            raise SflError("usage_error", f"Superfluid has no command '{word}'.", 2, "See every command: sfl help all")
+        fixed = ["sfl"] + argv[:i] + [guess[0]] + argv[i + 1:]
+        raise SflError("unknown_command", question, 2, "Try: " + " ".join(shlex.quote(a) for a in fixed),
+                       next=[{"action": "suggestion", "argv": [a for a in fixed if a != "--json"] + ["--json"]}])
+    rest = argv[i:]
+    if " " in word or shutil.which(word):
+        hint = "To run it as a step: sfl run " + shlex.quote(" ".join(rest))
+    else:
+        hint = "See every command: sfl help all"
+    raise SflError("unknown_command", f"Superfluid has no command '{word}'.", 2, hint)
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -1014,11 +1350,15 @@ def main(argv: Optional[List[str]] = None) -> int:
     command = _guess_command(argv)
     _, err_style = _styles()
     try:
+        argv = _correct_typo(argv, json_mode)
         args = build_parser().parse_args(argv)
         args.raw_argv = argv
         command = getattr(args, "canonical", None) or ("status" if not getattr(args, "verb", None) else command)
         func = getattr(args, "func", cmd_default)
-        return func(args)
+        code = func(args)
+        if getattr(args, "offer_menu", False):
+            code = _failure_menu(args, args.wf_id_ran, code)
+        return code
     except parser.ParseError as e:
         if json_mode:
             jsonout.emit(jsonout.parse_error(command, e))

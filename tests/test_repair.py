@@ -417,7 +417,7 @@ class InteractiveTests(RepairCase):
         self.assertEqual(code, 1, out)
         self.assertIn("Running it again could repeat that change. Retry anyway? [y/N]", out)
         self.assertEqual(self.read_lines("c"), ["x"])
-        code, out = self.run_pty("retry", script=[(b"[y/N]", b"y\r")])
+        code, out = self.run_pty("retry", script=[(b"[y/N]", b"y\r"), (b"What next?", b"q")])
         self.assertEqual(code, 1, out)
         self.assertEqual(self.read_lines("c"), ["x", "x"])
 

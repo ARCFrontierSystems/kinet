@@ -366,7 +366,8 @@ def _next(cmd: str, id_hint: str = "") -> str:
     return f"Next: {cmd}{id_hint}"
 
 
-def after_run(style: Style, wf: Workflow, outcome: runner.Outcome, id_hint: str = "") -> List[str]:
+def after_run(style: Style, wf: Workflow, outcome: runner.Outcome, id_hint: str = "",
+              menu: bool = False) -> List[str]:
     """What to show once the runner stops (mockups 2 and 5)."""
     dash = style.dash
     lines: List[str] = []
@@ -408,13 +409,16 @@ def after_run(style: Style, wf: Workflow, outcome: runner.Outcome, id_hint: str 
         lines.append(_next("sfl continue", id_hint))
     elif stopped is not None and stopped.status == "stalled":
         lines.append(f"Stopped step {stopped.n}.{saved_txt}")
-        if (stopped.note or "").startswith("timed out"):
+        if menu:
+            pass  # the key menu follows
+        elif (stopped.note or "").startswith("timed out"):
             lines.append(_next(f"sfl retry --timeout <longer>{id_hint}") + style.gray("   or change it:  sfl fix"))
         else:
             lines.append(_next(f"sfl fix{id_hint}") + style.gray("   (add a non-interactive flag such as --yes)"))
     else:
         lines.append(f"Stopped at step {stopped.n}.{saved_txt}" if stopped else "Stopped.")
-        lines.append(_next("sfl continue", id_hint) + style.gray("   (after fixing the problem)"))
+        if not menu:
+            lines.append(_next("sfl continue", id_hint) + style.gray("   (after fixing the problem)"))
     return lines
 
 
@@ -586,6 +590,131 @@ def undo_line(style: Style, entry: dict) -> str:
         nums = list(range(n, n + count)) or [n]
         return f"{mark} undid rerun: {steps_phrase(nums, style.dash)} back to how they were"
     return f"{mark} undid {op}"
+
+
+# ---------------------------------------------------------------------------
+# Help (mocks 13-14) and menus (mocks 2, 10)
+
+
+def main_help(style: Style) -> List[str]:
+    """Mockup 14 (with commands that exist so far)."""
+    return [
+        f"Superfluid {style.dash if not style.unicode else '—'} Keep moving.",
+        "",
+        "  Run steps and keep progress     sfl run 'npm install && npm run build'",
+        "  Pick up after a failure         sfl continue",
+        "  Change the step that failed     sfl fix",
+        "  See what went wrong             sfl log",
+        "  Skip a step you don't need      sfl skip",
+        "",
+        "  Every command: sfl help all   Details: sfl help <command>",
+    ]
+
+
+def help_all(style: Style, commands, groups) -> List[str]:
+    lines = [f"Superfluid {'—' if style.unicode else '-'} every command", ""]
+    width = max(len(c[0]) for c in commands)
+    alias_width = max(len(", ".join(c[1])) for c in commands)
+    for key, title in groups:
+        lines.append(title)
+        for name, aliases, group, summary, _ in commands:
+            if group == key:
+                summary = summary if style.unicode else summary.replace("✗", "x")
+                lines.append(f"  {name.ljust(width)}  {style.gray(', '.join(aliases).ljust(alias_width))}  {summary}")
+        lines.append("")
+    lines += ["Shared options: --json  --yes  --id ID", "Details and examples: sfl help <command>"]
+    return lines
+
+
+def command_help(style: Style, info, options_text: str) -> List[str]:
+    """`sfl help <command>`: examples first, then the options."""
+    name, aliases, _, summary, examples = info
+    dash = "—" if style.unicode else "-"
+    lines = [f"sfl {name} {dash} {summary if style.unicode else summary.replace('✗', 'x')}"]
+    if aliases:
+        lines.append(style.gray("Also: " + ", ".join(f"sfl {a}" for a in aliases)))
+    lines.append("")
+    lines += [f"  {e}" for e in examples]
+    lines += ["", options_text.rstrip()]
+    return lines
+
+
+def where_phrase(wf: Workflow) -> str:
+    n = len(wf.steps)
+    problem = wf.problem_step()
+    nxt = wf.resume_step()
+    if problem is not None:
+        verb = {"failed": "failed", "interrupted": "interrupted", "stalled": "stalled"}[problem.status]
+        return f"{verb} at step {problem.n} of {n}"
+    if wf.state in ("running", "detached") and nxt is not None:
+        return f"running step {nxt.n} of {n}"
+    if nxt is not None:
+        return f"{wf.state} before step {nxt.n} of {n}"
+    return wf.state
+
+
+def guided_menu(style: Style, wf: Workflow, keys: List[tuple]) -> List[str]:
+    """Mockup 10. `keys` are (key, label) pairs, shown in two columns."""
+    d = style.dot
+    lines = [f"Superfluid {d} {short_path(wf.cwd)} {d} {where_phrase(wf)}", ""]
+    sl = StepLines(style, wf, numbered_of_total=False)
+    for s in wf.steps:
+        right = f"exit {s.exit}" if s.status == "failed" and s.exit is not None else (
+            step_right(style, s) if s.status in ("interrupted", "stalled", "skipped") else "")
+        lines.append("  " + sl.line(s, right))
+    lines.append("")
+    cells = [f"{style.bold(k)}  {label}" for k, label in keys]
+    plain = [f"{k}  {label}" for k, label in keys]
+    width = max(len(c) for c in plain[0::2]) + 4 if plain else 0
+    for i in range(0, len(cells), 2):
+        left = cells[i] + " " * (width - len(plain[i]))
+        right = cells[i + 1] if i + 1 < len(cells) else ""
+        lines.append(("  " + left + right).rstrip())
+    lines.append("")
+    return lines
+
+
+def failure_menu(style: Style, keys: List[tuple]) -> str:
+    """Mockup 2's key line, e.g. `What next?  [c]ontinue  [r]eplace ...`."""
+    return "What next?  " + "  ".join(f"[{style.bold(k)}]{word[1:]}" if word.startswith(k) else f"[{style.bold(k)}] {word}"
+                                      for k, word in keys)
+
+
+# ---------------------------------------------------------------------------
+# Stats and prompt (mocks 20, 21)
+
+
+def _amount(seconds: float) -> str:
+    if seconds >= 3600:
+        return f"about {seconds / 3600:.1f} hours"
+    if seconds >= 60:
+        return f"about {int(round(seconds / 60))} minute{'s' if round(seconds / 60) != 1 else ''}"
+    return f"about {int(round(seconds))} second{'s' if round(seconds) != 1 else ''}"
+
+
+def stats_lines(style: Style, month: dict, total: dict) -> List[str]:
+    d = style.dot
+    w = len(str(total["workflows"]))
+    return [
+        f"This month:  {str(month['workflows']).rjust(w)} workflow{'s' if month['workflows'] != 1 else ''} {d} "
+        f"{month['repairs']} repair{'s' if month['repairs'] != 1 else ''} {d} {_amount(month['saved_s'])} not rerun",
+        f"All time:    {str(total['workflows']).rjust(w)} workflow{'s' if total['workflows'] != 1 else ''} {d} "
+        f"{total['repairs']} repair{'s' if total['repairs'] != 1 else ''} {d} {_amount(total['saved_s'])} not rerun",
+        style.gray("Time not rerun is an estimate, based on how long those steps took when they last ran."),
+    ]
+
+
+def prompt_segment(style: Style, wf: Optional[Workflow]) -> str:
+    """Mockup 21: `✗ 2/3`, or nothing when no workflow waits."""
+    if wf is None or wf.closed:
+        return ""
+    problem = wf.problem_step()
+    step = problem or wf.resume_step()
+    if step is None:
+        return ""
+    status = problem.status if problem else ("running" if wf.state in ("running", "detached") else "pending")
+    table = UNICODE_SYMBOLS if style.unicode else ASCII_SYMBOLS
+    return f"{table[status]} {step.n}/{len(wf.steps)}"
 
 
 def emit(lines: List[str], out: Optional[TextIO] = None) -> None:

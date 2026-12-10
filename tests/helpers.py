@@ -153,10 +153,12 @@ class TempHomeCase(unittest.TestCase):
         out = b""
         status = 0
         steps = list(script)
+        seen = 0  # each trigger is looked for only in output after the previous one
         deadline = time.time() + timeout
         try:
             while time.time() < deadline:
-                if steps and steps[0][0] in out:
+                if steps and steps[0][0] in out[seen:]:
+                    seen = out.index(steps[0][0], seen) + len(steps[0][0])
                     time.sleep(0.15)
                     os.write(fd, steps.pop(0)[1])
                     continue
@@ -175,6 +177,12 @@ class TempHomeCase(unittest.TestCase):
                         pid = 0
                         break
             else:
+                try:
+                    os.kill(pid, 9)
+                except OSError:
+                    pass
+                os.waitpid(pid, 0)
+                pid = 0
                 self.fail(f"pty run timed out; output so far:\n{out.decode(errors='replace')}")
         finally:
             if pid:

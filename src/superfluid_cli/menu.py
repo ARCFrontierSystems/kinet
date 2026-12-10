@@ -37,7 +37,7 @@ def interactive(json_mode: bool = False) -> bool:
 def raw_mode(fd: int) -> Iterator[None]:
     old = termios.tcgetattr(fd)
     try:
-        tty.setraw(fd)
+        tty.setraw(fd, termios.TCSANOW)  # keep keys typed ahead
         yield
     finally:
         termios.tcsetattr(fd, termios.TCSADRAIN, old)
@@ -183,3 +183,38 @@ def edit_line(prompt: str, initial: str = "") -> Optional[str]:
             out.write("\r\n")
             out.flush()
     return "".join(ed.buf)
+
+
+def read_key(prompt: str = "") -> str:
+    """Read one key press in raw mode (terminal restored afterwards).
+
+    Returns the lower-case character; Ctrl+C, Ctrl+D and Esc return "q".
+    Arrow keys and other escape sequences are ignored.
+    """
+    fd = sys.stdin.fileno()
+    if prompt:
+        sys.stdout.write(prompt)
+        sys.stdout.flush()
+    decoder = codecs.getincrementaldecoder("utf-8")("replace")
+    with raw_mode(fd):
+        while True:
+            b = os.read(fd, 1)
+            if not b or b in (b"\x03", b"\x04"):
+                ch = "q"
+                break
+            if b == b"\x1b":
+                import select
+
+                ready, _, _ = select.select([fd], [], [], 0.05)
+                if not ready:
+                    ch = "q"  # a lone Esc
+                    break
+                os.read(fd, 16)  # swallow the rest of an arrow-key sequence
+                continue
+            ch = decoder.decode(b)
+            if ch and ch not in ("\r", "\n", " "):
+                ch = ch.lower()
+                break
+    sys.stdout.write((ch if ch != "q" or prompt else "") + "\r\n")
+    sys.stdout.flush()
+    return ch
