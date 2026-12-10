@@ -1,0 +1,37 @@
+name: Notify website of a release
+
+# When a version is tagged (v1.0.2) or a release is published, ask a website that shows
+# this project's version to rebuild, so it picks up the new number. The website's build
+# address is kept in the repository secret SITE_DEPLOY_HOOK; without it, this does nothing.
+# Run it by hand from the Actions tab to test the address.
+
+on:
+  push:
+    tags: ["v*.*.*"]
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: notify-release
+  cancel-in-progress: false
+
+jobs:
+  notify:
+    name: Ask the website to rebuild
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Call the build address
+        env:
+          SITE_DEPLOY_HOOK: ${{ secrets.SITE_DEPLOY_HOOK }}
+        run: |
+          if [ -z "$SITE_DEPLOY_HOOK" ]; then
+            echo "SITE_DEPLOY_HOOK is not set; nothing to notify."
+            exit 0
+          fi
+          curl --fail --silent --show-error --max-time 30 --retry 3 --retry-all-errors \
+            -X POST -o /dev/null "$SITE_DEPLOY_HOOK"
+          echo "Website asked to rebuild."
