@@ -6,10 +6,23 @@ owner's explicit go-ahead, and the first public release is v1.0.0.
 ## 1. Decisions for the owner (before v1.0.0)
 
 - [x] **License:** MIT (owner confirmed 2026-12-10).
-- [ ] **`sfl` name:** confirm nothing common already installs an `sfl` command. Check `brew search sfl`,
-      `apt-file search bin/sfl` (Debian/Ubuntu) and `pip download sfl`.
-- [ ] **Homebrew name:** check `brew search superfluid` and https://formulae.brew.sh for `superfluid`.
-- [ ] **Logo:** compare `assets/logo.png` with the Superfluid crypto protocol's logo so they can't be confused.
+- [x] **`sfl` name** (checked 2026-12-10): no conflict found. Homebrew has no `sfl` formula or cask; Debian
+      stable has no package with a path containing `bin/sfl`; PyPI has no `sfl` project; the npm package
+      `sfl` is a CSS library with no command. (Ubuntu's search site did not respond; its packages largely
+      come from Debian.) macOS ships `/usr/bin/sfltool`, a different name, which only affects Tab completion.
+- [x] **Homebrew name** (checked 2026-12-10): no `superfluid` formula or cask in Homebrew.
+- [x] **Logo** (checked 2026-12-10): clearly different from the Superfluid crypto protocol's (superfluid.org)
+      logo, a green rounded square of block shapes with a capitalised "Superfluid". Ours is a slanted
+      two-ribbon "S" with a lowercase wordmark in white on black. Any confusion would come from the name,
+      not the logo.
+- [ ] **NEW: a second developer tool named Superfluid** (found 2026-12-10). Base Compute's Superfluid
+      (https://superfluid.sh, https://github.com/basecompute/superfluid, Apache-2.0, public since November
+      2026) runs AI models locally and launches coding agents. It already uses:
+      - the PyPI name **`superfluid-cli`** (our chosen package name),
+      - a **`superfluid`** command (one of our two commands),
+      - the **`SUPERFLUID_HOME`** environment variable (our state folder setting).
+      Decide: keep the Superfluid name with a different package name, only the `sfl` command and a
+      different variable, or rename the product before v1.0.0.
 - [ ] **Trademark:** only if Superfluid is ever sold commercially, check with a lawyer.
 - [ ] **GitHub owner name:** replace `<owner>` / `OWNER` in `README.md` and `packaging/homebrew/superfluid.rb`.
 
