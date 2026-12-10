@@ -5,7 +5,7 @@ owner's explicit go-ahead, and the first public release is v1.0.0.
 
 ## 1. Decisions for the owner (before v1.0.0)
 
-- [ ] **License:** keep MIT, or switch to Apache-2.0. (`LICENSE`, `pyproject.toml`, README, Homebrew formula.)
+- [x] **License:** MIT (owner confirmed 2026-12-10).
 - [ ] **`sfl` name:** confirm nothing common already installs an `sfl` command. Check `brew search sfl`,
       `apt-file search bin/sfl` (Debian/Ubuntu) and `pip download sfl`.
 - [ ] **Homebrew name:** check `brew search superfluid` and https://formulae.brew.sh for `superfluid`.

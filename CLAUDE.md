@@ -51,7 +51,7 @@ sfl continue        # resumes at the build step; npm install is not rerun
 - **Python version:** 3.9 and newer (macOS ships 3.9 at `/usr/bin/python3`).
 - **Platforms:** macOS and Linux. On Windows, exit with a clear "not supported yet" message.
 - **No** backend, accounts, API keys, network access, or telemetry.
-- **License:** MIT (default; the owner may switch to Apache-2.0 before release — ask before tagging v1.0.0).
+- **License:** MIT (confirmed by the owner on 2026-12-10). Still ask before tagging v1.0.0.
 
 ### Names and identifiers
 
@@ -617,7 +617,7 @@ Work through these in order. Each step ends with tests passing. **At the end of 
 | Repair commands | Auto-continue; `--no-run` to opt out |
 | Staleness | Warn only |
 | State location | Per-user state folder, never in the project |
-| License | MIT (confirm before release) |
+| License | MIT (confirmed 2026-12-10) |
 | Minimum Python | 3.9 |
 | Short command | `sfl` |
 
