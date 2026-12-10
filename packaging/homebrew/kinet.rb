@@ -1,14 +1,14 @@
 # Homebrew formula for the owner's tap (ARCFrontierSystems/homebrew-tap).
-# Prepared, not published. Before use: set homepage, url and sha256 for the
-# released sdist on PyPI (see RELEASE.md), then:
+# Points at the kinet-cli 1.0.0 sdist on PyPI (checksum verified 2026-12-10).
+# Not yet in the tap. Test with Homebrew before publishing (see RELEASE.md):
 #   brew install --build-from-source ./kinet.rb && brew test kinet && brew audit --strict kinet
 class Kinet < Formula
   include Language::Python::Virtualenv
 
   desc "Resilient command runner for humans and AI"
   homepage "https://github.com/ARCFrontierSystems/kinet"
-  url "https://files.pythonhosted.org/packages/source/s/kinet-cli/kinet_cli-1.0.0.tar.gz"
-  sha256 "REPLACE_WITH_THE_SDIST_SHA256"
+  url "https://files.pythonhosted.org/packages/source/k/kinet-cli/kinet_cli-1.0.0.tar.gz"
+  sha256 "8400bc86cf128c30fc691c83968119c26bd518ea6661d8372366e1f43c9c840c"
   license "MIT"
 
   depends_on "python@3.13"

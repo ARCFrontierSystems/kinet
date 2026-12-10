@@ -3,6 +3,9 @@
 Nothing in this list happens automatically. Publishing to PyPI, Homebrew or GitHub releases needs the
 owner's explicit go-ahead, and the first public release is v1.0.0.
 
+**Released:** v1.0.0 on 2026-12-10 — https://pypi.org/project/kinet-cli/1.0.0/ and
+https://github.com/ARCFrontierSystems/kinet/releases/tag/v1.0.0. Homebrew tap not yet published.
+
 ## 1. Decisions for the owner (before v1.0.0)
 
 - [x] **License:** MIT (owner confirmed 2026-12-10).
