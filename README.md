@@ -1,4 +1,4 @@
-<p align="center"><img src="assets/logo.png" alt="Kinet" width="160"></p>
+<p align="center"><img src="https://raw.githubusercontent.com/ARCFrontierSystems/kinet/main/assets/logo.png" alt="Kinet" width="480"></p>
 
 # Kinet
 
@@ -7,8 +7,6 @@
 **A resilient command runner for humans and AI.** Kinet runs a sequence of shell commands, saves
 progress after every step, and when a step fails lets you (or an AI coding agent) repair the workflow and
 continue from the failed step instead of starting over.
-
-> **Status:** pre-release. The install commands below work once version 1.0 is published.
 
 ## The 60-second demo
 
@@ -96,8 +94,8 @@ and Kinet only sees the first command.
 
 Every command takes `--json` (exactly one JSON object on stdout, never a prompt) and `--events` (one JSON
 line per event). `kinet explain --json` summarises a failure. `kinet mcp` starts an MCP server with the same
-tools; for example in Claude Code: `claude mcp add kinet -- kinet mcp`. See [docs/agents.md](docs/agents.md)
-and the Agent Skill in [skills/kinet](skills/kinet/SKILL.md).
+tools; for example in Claude Code: `claude mcp add kinet -- kinet mcp`. See [docs/agents.md](https://github.com/ARCFrontierSystems/kinet/blob/main/docs/agents.md)
+and the Agent Skill in [skills/kinet](https://github.com/ARCFrontierSystems/kinet/blob/main/skills/kinet/SKILL.md).
 
 Paste this into your `AGENTS.md` or `CLAUDE.md`:
 
@@ -128,4 +126,4 @@ PS1='$(kinet prompt) '"$PS1"                                     # shows e.g. âœ
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT. See [LICENSE](https://github.com/ARCFrontierSystems/kinet/blob/main/LICENSE).
