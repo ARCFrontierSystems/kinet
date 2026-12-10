@@ -10,7 +10,7 @@ Ctrl+C stops it. Otherwise (pipes, --json, detached) its output goes to our
 stderr and the log, and its stdin is /dev/null so a hidden prompt fails at
 once instead of hanging.
 
-Superfluid catches SIGINT, SIGTERM and SIGHUP, forwards them to the running
+Kinet catches SIGINT, SIGTERM and SIGHUP, forwards them to the running
 step, waits up to 5 seconds, then kills it. An interrupted step is never
 marked done, whatever its exit code. A step with no output for --stall, or
 running longer than --timeout, is stopped and marked stalled.
@@ -248,7 +248,7 @@ class Engine:
                 self._warn(
                     "env_not_saved",
                     f"Step {step.n} sets {names}, whose value was not saved because the name looks secret. "
-                    f"Export it in your shell, then run: sfl continue",
+                    f"Export it in your shell, then run: kinet continue",
                 )
                 return 1
         script = cmd + " && printf '%s\\0' " + " ".join(f'"${{{n}-}}"' for n in b.names)
@@ -268,7 +268,7 @@ class Engine:
                 self._warn(
                     "env_not_saved",
                     f"{name} looks secret, so its value is kept only while this run lasts. "
-                    f"Before a later 'sfl continue', export it in your shell.",
+                    f"Before a later 'kinet continue', export it in your shell.",
                 )
             else:
                 saved[name] = value
@@ -622,7 +622,7 @@ class Engine:
         )
 
 
-def notify(message: str, title: str = "Superfluid") -> None:
+def notify(message: str, title: str = "Kinet") -> None:
     """Desktop notification (macOS: osascript, Linux: notify-send). Silently
     does nothing if neither is available. Text is passed as arguments, never
     pasted into a script."""

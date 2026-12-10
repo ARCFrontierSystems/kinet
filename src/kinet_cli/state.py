@@ -36,7 +36,7 @@ FILE_MODE = 0o600
 DIR_MODE = 0o700
 
 
-class SflError(Exception):
+class KinetError(Exception):
     """An error shown to the user with a code (for JSON) and an exit status."""
 
     def __init__(self, code: str, message: str, exit_code: int = 1, hint: Optional[str] = None,
@@ -52,14 +52,14 @@ class SflError(Exception):
         self.lines = lines              # a fully rendered human screen, if any
 
 
-class LockedError(SflError):
+class LockedError(KinetError):
     def __init__(self, wf_id: str, pid: Optional[int]):
         who = f"another process (pid {pid})" if pid else "another process"
         super().__init__(
             "locked",
             f"Workflow {wf_id} is being run by {who}.",
             5,
-            "Wait for it to finish, or check on it with: sfl status",
+            "Wait for it to finish, or check on it with: kinet status",
         )
 
 
@@ -68,13 +68,13 @@ class LockedError(SflError):
 
 
 def state_home() -> str:
-    explicit = os.environ.get("SUPERFLUID_HOME")
+    explicit = os.environ.get("KINET_HOME")
     if explicit:
         return os.path.abspath(os.path.expanduser(explicit))
     xdg = os.environ.get("XDG_STATE_HOME")
     if xdg and os.path.isabs(xdg):
-        return os.path.join(xdg, "superfluid")
-    return os.path.join(os.path.expanduser("~"), ".local", "state", "superfluid")
+        return os.path.join(xdg, "kinet")
+    return os.path.join(os.path.expanduser("~"), ".local", "state", "kinet")
 
 
 def _ensure_dir(path: str) -> str:
@@ -274,7 +274,7 @@ class Workflow:
         )
 
     def to_dict(self) -> Dict[str, Any]:
-        d: Dict[str, Any] = {"superfluid": SCHEMA}
+        d: Dict[str, Any] = {"kinet": SCHEMA}
         d.update(_to_dict(self, always=tuple(f.name for f in fields(self)), skip=("warnings",)))
         d["steps"] = [s.to_dict() for s in self.steps]
         return d
@@ -282,7 +282,7 @@ class Workflow:
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "Workflow":
         data = dict(data)
-        data.pop("superfluid", None)
+        data.pop("kinet", None)
         data["steps"] = [Step.from_dict(s) for s in data.get("steps", [])]
         return _from_dict(cls, data)
 
@@ -329,8 +329,8 @@ RUN_FIELDS = ("exit", "started_at", "finished_at", "duration_s", "pid", "boot_id
 def get_step(wf: Workflow, n: int) -> Step:
     if not 1 <= n <= len(wf.steps):
         count = len(wf.steps)
-        raise SflError("no_such_step", f"There is no step {n}; this workflow has {count} step{'s' if count != 1 else ''}.",
-                       2, "See them with: sfl status")
+        raise KinetError("no_such_step", f"There is no step {n}; this workflow has {count} step{'s' if count != 1 else ''}.",
+                       2, "See them with: kinet status")
     return wf.steps[n - 1]
 
 
@@ -338,8 +338,8 @@ def default_step(wf: Workflow) -> Step:
     """The step a repair acts on when no number is given."""
     step = wf.problem_step() or wf.resume_step()
     if step is None:
-        raise SflError("no_step_waiting", "Every step is already done; there is nothing to repair.", 2,
-                       "Pick a step by number, e.g.: sfl rerun 2")
+        raise KinetError("no_step_waiting", "Every step is already done; there is nothing to repair.", 2,
+                       "Pick a step by number, e.g.: kinet rerun 2")
     return step
 
 
@@ -390,7 +390,7 @@ def edit_insert(wf: Workflow, before_index: int, cmd: str) -> Dict[str, Any]:
 def edit_skip(wf: Workflow, n: int) -> Dict[str, Any]:
     step = get_step(wf, n)
     if step.status in ("done", "skipped"):
-        raise SflError("cannot_skip", f"Step {n} is already {step.status}.", 2, "See all steps with: sfl status")
+        raise KinetError("cannot_skip", f"Step {n} is already {step.status}.", 2, "See all steps with: kinet status")
     prev = step.to_dict()
     step.status = "skipped"
     return _log(wf, "skip", step=n, cmd=step.cmd, prev=prev)
@@ -407,13 +407,13 @@ def edit_rerun(wf: Workflow, n: int) -> Dict[str, Any]:
 def undo_last(wf: Workflow) -> Dict[str, Any]:
     """Reverse the newest edit and remove it from the log."""
     if not wf.edits:
-        raise SflError("nothing_to_undo", f"Workflow {wf.id} has no repairs to undo.", 2)
+        raise KinetError("nothing_to_undo", f"Workflow {wf.id} has no repairs to undo.", 2)
     entry = wf.edits[-1]
     op, n = entry.get("op"), entry.get("step")
 
-    def mismatch() -> SflError:
-        return SflError("cannot_undo", f"Can't safely undo the last {op}: the steps no longer match it.", 1,
-                        "See the steps with: sfl status")
+    def mismatch() -> KinetError:
+        return KinetError("cannot_undo", f"Can't safely undo the last {op}: the steps no longer match it.", 1,
+                        "See the steps with: kinet status")
 
     if not isinstance(n, int) or not 1 <= n <= len(wf.steps):
         raise mismatch()
@@ -562,7 +562,7 @@ def is_locked(wf_id: str) -> bool:
 
 
 def remove_workflow(wf_id: str) -> None:
-    """Delete a workflow's state files and logs (used by `sfl clean`)."""
+    """Delete a workflow's state files and logs (used by `kinet clean`)."""
     import shutil
 
     base = workflow_path(wf_id)
@@ -597,11 +597,11 @@ def _read_with_backup(path: str, wf_id: str) -> Tuple[Dict[str, Any], List[Dict[
         return _read_json(path), []
     except (OSError, ValueError) as first_error:
         if isinstance(first_error, FileNotFoundError):
-            raise SflError("no_workflow", f"No workflow with id {wf_id}.", 3, "See past runs with: sfl history")
+            raise KinetError("no_workflow", f"No workflow with id {wf_id}.", 3, "See past runs with: kinet history")
         try:
             data = _read_json(path + ".bak")
         except (OSError, ValueError):
-            raise SflError(
+            raise KinetError(
                 "state_damaged",
                 f"The saved state for workflow {wf_id} is damaged and has no usable backup.",
                 1,
@@ -614,14 +614,14 @@ def _read_with_backup(path: str, wf_id: str) -> Tuple[Dict[str, Any], List[Dict[
 
 
 def _check_schema(data: Dict[str, Any], wf_id: str) -> None:
-    version = data.get("superfluid")
+    version = data.get("kinet")
     if version != SCHEMA:
-        raise SflError(
+        raise KinetError(
             "unsupported_state_version",
-            f"Workflow {wf_id} was saved in a format this version of Superfluid does not know "
+            f"Workflow {wf_id} was saved in a format this version of Kinet does not know "
             f"(format {version!r}, expected {SCHEMA}).",
             1,
-            "Upgrade Superfluid, or start a new workflow.",
+            "Upgrade Kinet, or start a new workflow.",
         )
 
 
@@ -698,7 +698,7 @@ def load_all() -> List[Workflow]:
     for wf_id in list_ids():
         try:
             out.append(load(wf_id))
-        except SflError:
+        except KinetError:
             continue
     out.sort(key=lambda w: (w.created_at, w.created_ts, w.id), reverse=True)
     return out
@@ -713,14 +713,14 @@ def find_current(cwd: str) -> Optional[Workflow]:
 
 
 # ---------------------------------------------------------------------------
-# Saved step lists (`sfl save <name>`, `sfl run @name`)
+# Saved step lists (`kinet save <name>`, `kinet run @name`)
 
 _NAME_RE = __import__("re").compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 
 
 def saved_path(name: str) -> str:
     if not _NAME_RE.match(name or ""):
-        raise SflError("bad_name", f"Can't use {name!r} as a name.", 2,
+        raise KinetError("bad_name", f"Can't use {name!r} as a name.", 2,
                        "Use letters, digits, dot, dash or underscore, e.g. release or build-and-test.")
     return os.path.join(state_home(), "saved", name + ".json")
 
@@ -729,7 +729,7 @@ def save_named(name: str, wf: Workflow) -> Dict[str, Any]:
     _ensure_dir(state_home())
     _ensure_dir(os.path.join(state_home(), "saved"))
     data = {
-        "superfluid": SCHEMA, "name": name, "saved_at": now_iso(), "from": wf.id,
+        "kinet": SCHEMA, "name": name, "saved_at": now_iso(), "from": wf.id,
         "steps": [{"cmd": s.cmd, "once": s.once} for s in wf.steps if s.status != "skipped"],
     }
     atomic_write_json(saved_path(name), data)
@@ -742,8 +742,8 @@ def load_named(name: str) -> Dict[str, Any]:
         data = _read_json(path)
     except (OSError, ValueError):
         names = list_named()
-        hint = ("Saved: " + ", ".join("@" + n for n in names)) if names else "Save one with: sfl save <name>"
-        raise SflError("no_saved", f"Nothing is saved as {name!r}.", 3, hint)
+        hint = ("Saved: " + ", ".join("@" + n for n in names)) if names else "Save one with: kinet save <name>"
+        raise KinetError("no_saved", f"Nothing is saved as {name!r}.", 3, hint)
     _check_schema(data, "@" + name)
     return data
 
@@ -784,8 +784,8 @@ def record_finish(wf: Workflow, saved_s: float) -> None:
 def read_stats() -> Dict[str, Any]:
     try:
         data = _read_json(stats_path())
-        if data.get("superfluid") == SCHEMA and isinstance(data.get("finished"), list):
+        if data.get("kinet") == SCHEMA and isinstance(data.get("finished"), list):
             return data
     except (OSError, ValueError):
         pass
-    return {"superfluid": SCHEMA, "finished": []}
+    return {"kinet": SCHEMA, "finished": []}

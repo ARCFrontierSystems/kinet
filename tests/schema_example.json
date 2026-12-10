@@ -1,5 +1,5 @@
 {
-  "superfluid": 1,
+  "kinet": 1,
   "ok": false,
   "command": "continue",
   "workflow": {
@@ -13,7 +13,7 @@
        "attempts": 1, "started_at": "2026-12-10T14:32:05Z", "finished_at": "2026-12-10T14:32:46Z"},
       {"n": 2, "cmd": "npm run build", "status": "failed", "exit": 2, "duration_s": 12.8,
        "stderr_tail": "src/app.ts(14,3): error TS2304: Cannot find name 'config'.",
-       "log": "/Users/me/.local/state/superfluid/logs/20261210-1432-k7q2/2.log", "once": false,
+       "log": "/Users/me/.local/state/kinet/logs/20261210-1432-k7q2/2.log", "once": false,
        "note": "killed by SIGKILL"},
       {"n": 3, "cmd": "npm test", "status": "pending", "once": false}
     ]
@@ -21,9 +21,9 @@
   "failed_step": 2,
   "warnings": [{"code": "stale_context", "message": "..."}],
   "next": [
-    {"action": "continue", "argv": ["sfl", "continue", "--json"]},
-    {"action": "replace", "argv": ["sfl", "replace", "2", "<cmd>", "--json"]},
-    {"action": "skip", "argv": ["sfl", "skip", "2", "--json"]}
+    {"action": "continue", "argv": ["kinet", "continue", "--json"]},
+    {"action": "replace", "argv": ["kinet", "replace", "2", "<cmd>", "--json"]},
+    {"action": "skip", "argv": ["kinet", "skip", "2", "--json"]}
   ],
   "time_saved_s": 41.2,
   "exit_code": 2

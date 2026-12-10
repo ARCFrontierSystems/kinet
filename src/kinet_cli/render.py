@@ -16,7 +16,7 @@ from typing import Iterable, List, Optional, TextIO
 
 from . import parser, runner, state
 from .context import short_path
-from .state import SflError, Step, Workflow
+from .state import KinetError, Step, Workflow
 
 UNICODE_SYMBOLS = {
     "done": "✓", "failed": "✗", "running": "●", "pending": "○",
@@ -310,11 +310,11 @@ def detached_header(style: Style, wf: Workflow) -> List[str]:
     """Mockup 17."""
     d = style.dot
     n = len(wf.steps)
-    lines = [f"{style.arrow} superfluid  {n} step{'s' if n != 1 else ''} {d} detached {d} id {wf.id}"]
+    lines = [f"{style.arrow} kinet  {n} step{'s' if n != 1 else ''} {d} detached {d} id {wf.id}"]
     width = len(str(n))
     for s in wf.steps:
         lines.append(style.gray(f"  {str(s.n).rjust(width)}  ") + one_line(s.cmd) + step_tags(style, s))
-    lines += ["  Safe to close this terminal. Check in with: sfl status"]
+    lines += ["  Safe to close this terminal. Check in with: kinet status"]
     return lines
 
 
@@ -322,7 +322,7 @@ def run_header(style: Style, wf: Workflow) -> List[str]:
     """Mockup 1 header plus the parsed step list, so quoting mistakes show."""
     d = style.dot
     n = len(wf.steps)
-    lines = [f"{style.arrow} superfluid  {n} step{'s' if n != 1 else ''}  {d}  {short_path(wf.cwd)}  {d}  id {wf.id}"]
+    lines = [f"{style.arrow} kinet  {n} step{'s' if n != 1 else ''}  {d}  {short_path(wf.cwd)}  {d}  id {wf.id}"]
     width = len(str(n))
     for s in wf.steps:
         lines.append(style.gray(f"  {str(s.n).rjust(width)}  ") + one_line(s.cmd) + step_tags(style, s))
@@ -343,7 +343,7 @@ def dry_run(style: Style, commands: List[str], cwd: str, once: Optional[List[boo
     d = style.dot
     n = len(commands)
     once = once or [False] * n
-    lines = [f"{style.arrow} superfluid  dry run  {d}  {n} step{'s' if n != 1 else ''}  {d}  {short_path(cwd)}", ""]
+    lines = [f"{style.arrow} kinet  dry run  {d}  {n} step{'s' if n != 1 else ''}  {d}  {short_path(cwd)}", ""]
     width = len(str(n))
     for i, (c, o) in enumerate(zip(commands, once), 1):
         lines.append(f"  {str(i).rjust(width)}  {one_line(c)}" + step_tags(style, Step(n=i, cmd=c, once=o)))
@@ -355,7 +355,7 @@ def continue_header(style: Style, wf: Workflow) -> List[str]:
     d = style.dot
     nxt = wf.resume_step()
     where = f"continuing at step {nxt.n} of {len(wf.steps)}" if nxt else "nothing left to run"
-    return [f"{style.arrow} superfluid  {where}  {d}  {short_path(wf.cwd)}  {d}  id {wf.id}", ""]
+    return [f"{style.arrow} kinet  {where}  {d}  {short_path(wf.cwd)}  {d}  id {wf.id}", ""]
 
 
 def warnings_lines(style: Style, warnings: List[dict]) -> List[str]:
@@ -402,23 +402,23 @@ def after_run(style: Style, wf: Workflow, outcome: runner.Outcome, id_hint: str 
         saved_txt = ""
     if outcome.paused:
         lines.append(f"Paused before step {stopped.n}.{saved_txt}" if stopped else "Paused.")
-        lines.append(_next("sfl continue", id_hint))
+        lines.append(_next("kinet continue", id_hint))
     elif wf.state == "interrupted":
         where = f"at step {stopped.n}" if stopped else "between steps"
         lines.append(f"Interrupted {where}.{saved_txt}")
-        lines.append(_next("sfl continue", id_hint))
+        lines.append(_next("kinet continue", id_hint))
     elif stopped is not None and stopped.status == "stalled":
         lines.append(f"Stopped step {stopped.n}.{saved_txt}")
         if menu:
             pass  # the key menu follows
         elif (stopped.note or "").startswith("timed out"):
-            lines.append(_next(f"sfl retry --timeout <longer>{id_hint}") + style.gray("   or change it:  sfl fix"))
+            lines.append(_next(f"kinet retry --timeout <longer>{id_hint}") + style.gray("   or change it:  kinet fix"))
         else:
-            lines.append(_next(f"sfl fix{id_hint}") + style.gray("   (add a non-interactive flag such as --yes)"))
+            lines.append(_next(f"kinet fix{id_hint}") + style.gray("   (add a non-interactive flag such as --yes)"))
     else:
         lines.append(f"Stopped at step {stopped.n}.{saved_txt}" if stopped else "Stopped.")
         if not menu:
-            lines.append(_next("sfl continue", id_hint) + style.gray("   (after fixing the problem)"))
+            lines.append(_next("kinet continue", id_hint) + style.gray("   (after fixing the problem)"))
     return lines
 
 
@@ -448,21 +448,21 @@ def status(style: Style, wf: Workflow, id_hint: str = "") -> List[str]:
             lines += [style.gray("  " + x) for x in last]
     lines.append("")
     if wf.state in ("running", "detached"):
-        lines.append(_next("sfl status", id_hint) + style.gray("   (it is still running; check again later)"))
+        lines.append(_next("kinet status", id_hint) + style.gray("   (it is still running; check again later)"))
     elif wf.state == "finished":
-        lines.append("Next: nothing left to run. Start another with: sfl run '…'" if style.unicode
-                     else "Next: nothing left to run. Start another with: sfl run '...'")
+        lines.append("Next: nothing left to run. Start another with: kinet run '…'" if style.unicode
+                     else "Next: nothing left to run. Start another with: kinet run '...'")
     elif wf.state == "abandoned":
-        lines.append("Next: nothing; this workflow was abandoned. See others with: sfl history")
+        lines.append("Next: nothing; this workflow was abandoned. See others with: kinet history")
     else:
-        lines.append(_next("sfl continue", id_hint))
+        lines.append(_next("kinet continue", id_hint))
     return lines
 
 
 def history(style: Style, workflows: List[Workflow]) -> List[str]:
     """Mockup 9."""
     if not workflows:
-        return ["No workflows yet.", "", "Next: sfl run 'npm install && npm test'"]
+        return ["No workflows yet.", "", "Next: kinet run 'npm install && npm test'"]
     rows = [("ID", "STATE", "STEPS", "DIR", "UPDATED")]
     for wf in workflows:
         rows.append((wf.id, wf.state, f"{wf.done_count()}/{len(wf.steps)}", short_path(wf.cwd),
@@ -471,7 +471,7 @@ def history(style: Style, workflows: List[Workflow]) -> List[str]:
     lines = []
     for r in rows:
         lines.append("   ".join(r[i].ljust(widths[i]) for i in range(4)) + "   " + r[4])
-    lines += ["", f"Next: sfl status --id {workflows[0].id}" + style.gray("   (details of one workflow)")]
+    lines += ["", f"Next: kinet status --id {workflows[0].id}" + style.gray("   (details of one workflow)")]
     return lines
 
 
@@ -480,32 +480,32 @@ def nothing_waiting(style: Style, cwd: str, last_cmd: Optional[str] = None) -> L
     lines = [
         f"No workflow waiting in {short_path(cwd)}.",
         "",
-        "  Start one:      sfl run 'npm install && npm test'",
+        "  Start one:      kinet run 'npm install && npm test'",
     ]
     if last_cmd:
         shown = one_line(last_cmd)
         shown = shown if len(shown) <= 40 else shown[:39] + ("…" if style.unicode else "~")
-        lines.append(f"  Recover last:   sfl last      (last command: {shown})")
-    lines.append("  Past runs:      sfl history")
+        lines.append(f"  Recover last:   kinet last      (last command: {shown})")
+    lines.append("  Past runs:      kinet history")
     return lines
 
 
 def parse_error(style: Style, err: parser.ParseError) -> List[str]:
     """Mockup 8."""
-    lines = [f"{style.fail_mark()} Superfluid can't split this safely: {err.message}"]
+    lines = [f"{style.fail_mark()} Kinet can't split this safely: {err.message}"]
     if err.found == "an empty step":
         lines.append("  Check for a doubled or trailing '&&'.")
         return lines
     if err.segments is None:
-        lines.append("  Check the quoting. Wrap the whole sequence in single quotes: sfl run '...'")
+        lines.append("  Check the quoting. Wrap the whole sequence in single quotes: kinet run '...'")
         return lines
     lines.append("  Supported between steps: &&")
     lines.append("  Or give each step separately:")
-    lines.append("    sfl run " + " ".join(f"-s {shlex.quote(s)}" for s in err.segments))
+    lines.append("    kinet run " + " ".join(f"-s {shlex.quote(s)}" for s in err.segments))
     return lines
 
 
-def error(style: Style, err: SflError) -> List[str]:
+def error(style: Style, err: KinetError) -> List[str]:
     lines = [f"{style.fail_mark()} {err.message}"]
     if err.hint:
         lines += [f"  {h}" for h in err.hint.split("\n")]
@@ -532,9 +532,9 @@ def once_refused(style: Style, step: Step, id_hint: str = "") -> List[str]:
     return [
         f"{style.fail_mark()} Step {step.n} is run-once and has already started:",
         f"    {one_line(step.cmd)}",
-        f"  Running it again {_twice(step.cmd)}. To override: sfl rerun {step.n} --force-once{id_hint}",
+        f"  Running it again {_twice(step.cmd)}. To override: kinet rerun {step.n} --force-once{id_hint}",
         "",
-        f"Next: sfl skip {step.n}{id_hint}" + style.gray("   (if it already did its work)"),
+        f"Next: kinet skip {step.n}{id_hint}" + style.gray("   (if it already did its work)"),
     ]
 
 
@@ -558,7 +558,7 @@ def stale_warning(style: Style, steps: List[int], head_changed: bool, id_hint: s
     it = "It" if len(steps) == 1 else "They"
     lines = [
         f"{style.warn_mark()} {what} since {steps_phrase(steps, style.dash)} finished ({why}).",
-        f"  {it} will not rerun. If that is wrong:  sfl rerun {steps[0]}{id_hint}",
+        f"  {it} will not rerun. If that is wrong:  kinet rerun {steps[0]}{id_hint}",
     ]
     if countdown:
         lines.append(f"  Continuing in 3s {style.dash if not style.unicode else '—'} press Ctrl+C to stop.")
@@ -604,20 +604,20 @@ def undo_line(style: Style, entry: dict) -> str:
 def main_help(style: Style) -> List[str]:
     """Mockup 14 (with commands that exist so far)."""
     return [
-        f"Superfluid {style.dash if not style.unicode else '—'} Keep moving.",
+        f"Kinet {style.dash if not style.unicode else '—'} Keep moving.",
         "",
-        "  Run steps and keep progress     sfl run 'npm install && npm run build'",
-        "  Pick up after a failure         sfl continue",
-        "  Change the step that failed     sfl fix",
-        "  See what went wrong             sfl why",
-        "  Save the version that worked    sfl export",
+        "  Run steps and keep progress     kinet run 'npm install && npm run build'",
+        "  Pick up after a failure         kinet continue",
+        "  Change the step that failed     kinet fix",
+        "  See what went wrong             kinet why",
+        "  Save the version that worked    kinet export",
         "",
-        "  Every command: sfl help all   Details: sfl help <command>",
+        "  Every command: kinet help all   Details: kinet help <command>",
     ]
 
 
 def help_all(style: Style, commands, groups) -> List[str]:
-    lines = [f"Superfluid {'—' if style.unicode else '-'} every command", ""]
+    lines = [f"Kinet {'—' if style.unicode else '-'} every command", ""]
     width = max(len(c[0]) for c in commands)
     alias_width = max(len(", ".join(c[1])) for c in commands)
     for key, title in groups:
@@ -627,17 +627,17 @@ def help_all(style: Style, commands, groups) -> List[str]:
                 summary = summary if style.unicode else summary.replace("✗", "x")
                 lines.append(f"  {name.ljust(width)}  {style.gray(', '.join(aliases).ljust(alias_width))}  {summary}")
         lines.append("")
-    lines += ["Shared options: --json  --yes  --id ID", "Details and examples: sfl help <command>"]
+    lines += ["Shared options: --json  --yes  --id ID", "Details and examples: kinet help <command>"]
     return lines
 
 
 def command_help(style: Style, info, options_text: str) -> List[str]:
-    """`sfl help <command>`: examples first, then the options."""
+    """`kinet help <command>`: examples first, then the options."""
     name, aliases, _, summary, examples = info
     dash = "—" if style.unicode else "-"
-    lines = [f"sfl {name} {dash} {summary if style.unicode else summary.replace('✗', 'x')}"]
+    lines = [f"kinet {name} {dash} {summary if style.unicode else summary.replace('✗', 'x')}"]
     if aliases:
-        lines.append(style.gray("Also: " + ", ".join(f"sfl {a}" for a in aliases)))
+        lines.append(style.gray("Also: " + ", ".join(f"kinet {a}" for a in aliases)))
     lines.append("")
     lines += [f"  {e}" for e in examples]
     lines += ["", options_text.rstrip()]
@@ -661,7 +661,7 @@ def where_phrase(wf: Workflow) -> str:
 def guided_menu(style: Style, wf: Workflow, keys: List[tuple]) -> List[str]:
     """Mockup 10. `keys` are (key, label) pairs, shown in two columns."""
     d = style.dot
-    lines = [f"Superfluid {d} {short_path(wf.cwd)} {d} {where_phrase(wf)}", ""]
+    lines = [f"Kinet {d} {short_path(wf.cwd)} {d} {where_phrase(wf)}", ""]
     sl = StepLines(style, wf, numbered_of_total=False)
     for s in wf.steps:
         right = f"exit {s.exit}" if s.status == "failed" and s.exit is not None else (

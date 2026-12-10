@@ -3,7 +3,7 @@ requires = ["hatchling>=1.26"]
 build-backend = "hatchling.build"
 
 [project]
-name = "superfluid-cli"
+name = "kinet-cli"
 dynamic = ["version"]
 description = "A resilient command runner for humans and AI."
 readme = "README.md"
@@ -25,14 +25,13 @@ classifiers = [
 ]
 
 [project.scripts]
-superfluid = "superfluid_cli.cli:main"
-sfl = "superfluid_cli.cli:main"
+kinet = "kinet_cli.cli:main"
 
 [tool.hatch.version]
-path = "src/superfluid_cli/__init__.py"
+path = "src/kinet_cli/__init__.py"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/superfluid_cli"]
+packages = ["src/kinet_cli"]
 
 [tool.hatch.build.targets.sdist]
 include = ["src/", "tests/", "docs/", "skills/", "scripts/", "assets/", "README.md", "LICENSE", "pyproject.toml"]

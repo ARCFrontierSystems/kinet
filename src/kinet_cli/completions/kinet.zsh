@@ -1,8 +1,8 @@
-#compdef sfl superfluid
-# Superfluid tab completion for zsh.
-# Add to ~/.zshrc, after compinit:   eval "$(sfl completions zsh)"
+#compdef kinet
+# Kinet tab completion for zsh.
+# Add to ~/.zshrc, after compinit:   eval "$(kinet completions zsh)"
 
-_sfl_steps() {
+_kinet_steps() {
   local -a lines steps
   lines=("${(@f)$(${words[1]} __complete steps 2>/dev/null)}")
   [[ -n ${lines[1]} ]] || return 1
@@ -10,7 +10,7 @@ _sfl_steps() {
   _describe -V -t steps 'step' steps
 }
 
-_sfl() {
+_kinet() {
   local prog=${words[1]}
   local -a lines verbs
   if (( CURRENT == 2 )); then
@@ -20,22 +20,22 @@ _sfl() {
     return
   fi
   case ${words[CURRENT-1]} in
-    --before|--after) _sfl_steps; return ;;
+    --before|--after) _kinet_steps; return ;;
     --id) compadd -- ${(f)"$($prog __complete ids 2>/dev/null)"}; return ;;
   esac
   case ${words[2]} in
     retry|again|skip|replace|fix|edit|rerun|invalidate|log)
-      if (( CURRENT == 3 )) && [[ ${words[CURRENT]} != -* ]]; then _sfl_steps; return; fi ;;
+      if (( CURRENT == 3 )) && [[ ${words[CURRENT]} != -* ]]; then _kinet_steps; return; fi ;;
     completions) compadd bash zsh fish; return ;;
     help) compadd all ${(f)"$($prog __complete verbs 2>/dev/null)"}; return ;;
   esac
   compadd -- ${(f)"$($prog __complete flags ${words[2]} 2>/dev/null)"}
 }
 
-# Installed as an autoloaded _sfl file (e.g. by Homebrew): complete now.
+# Installed as an autoloaded _kinet file (e.g. by Homebrew): complete now.
 # Sourced or eval'ed from ~/.zshrc: register the completion.
 if [[ ${zsh_eval_context[-1]} == loadautofunc ]]; then
-  _sfl "$@"
+  _kinet "$@"
 else
-  compdef _sfl sfl superfluid
+  compdef _kinet kinet
 fi

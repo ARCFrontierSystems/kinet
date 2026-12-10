@@ -1,19 +1,23 @@
-# Superfluid — Build Handoff
+# Kinet — Build Handoff
+
+> **Renamed from Superfluid on 2026-12-10 (owner decision).** Another developer tool named Superfluid
+> (Base Compute, superfluid.sh) already used the `superfluid` command, the PyPI name `superfluid-cli` and the
+> `SUPERFLUID_HOME` variable. Kinet uses a single command, `kinet`.
 
 *Keep moving.*
 
-This file is the complete specification for building Superfluid. Read all of it before writing code. Build one milestone at a time, in order, and stop for review at the end of each milestone.
+This file is the complete specification for building Kinet. Read all of it before writing code. Build one milestone at a time, in order, and stop for review at the end of each milestone.
 
 ---
 
-## 1. What Superfluid is
+## 1. What Kinet is
 
-Superfluid is a small, open-source command runner for the terminal. It runs a sequence of shell commands, saves progress after every step, and when a step fails it lets the user (or an AI coding agent) repair the workflow and continue from the failed step instead of starting over.
+Kinet is a small, open-source command runner for the terminal. It runs a sequence of shell commands, saves progress after every step, and when a step fails it lets the user (or an AI coding agent) repair the workflow and continue from the failed step instead of starting over.
 
 ```
-sfl run 'npm install && npm run build && npm test'
+kinet run 'npm install && npm run build && npm test'
 # build fails → fix it → 
-sfl continue        # resumes at the build step; npm install is not rerun
+kinet continue        # resumes at the build step; npm install is not rerun
 ```
 
 **Product description:** A resilient command runner for humans and AI.
@@ -57,12 +61,12 @@ sfl continue        # resumes at the build step; npm install is not rerun
 
 | Thing | Value |
 | --- | --- |
-| Product | Superfluid |
-| Commands | `superfluid` and `sfl` (both entry points to the same `main`) |
-| PyPI package | `superfluid-cli` (the name `superfluid` is taken on PyPI) |
-| Python module | `superfluid_cli` (never `superfluid`: that import name is taken) |
-| State folder | `$SUPERFLUID_HOME`, else `$XDG_STATE_HOME/superfluid`, else `~/.local/state/superfluid` (macOS too) |
-| JSON schema key | `"superfluid": 1` |
+| Product | Kinet |
+| Command | `kinet` (one entry point; no short alias) |
+| PyPI package | `kinet-cli` (the name `kinet` is taken on PyPI by an old lighting-control library) |
+| Python module | `kinet_cli` (never `kinet`: that import name is taken by the same library) |
+| State folder | `$KINET_HOME`, else `$XDG_STATE_HOME/kinet`, else `~/.local/state/kinet` (macOS too) |
+| JSON schema key | `"kinet": 1` |
 | Tagline | Keep moving. |
 
 ---
@@ -70,17 +74,17 @@ sfl continue        # resumes at the build step; npm install is not rerun
 ## 3. Project layout
 
 ```
-superfluid/
+kinet/
   CLAUDE.md                  ← this file
   README.md
   LICENSE
   pyproject.toml
   assets/logo.png
   docs/agents.md
-  skills/superfluid/SKILL.md
-  src/superfluid_cli/
+  skills/kinet/SKILL.md
+  src/kinet_cli/
     __init__.py
-    __main__.py              ← python -m superfluid_cli
+    __main__.py              ← python -m kinet_cli
     cli.py                   ← argparse, command dispatch, aliases, typo correction
     parser.py                ← splits command strings into steps
     state.py                 ← workflow model, atomic JSON, locks, stats
@@ -97,10 +101,9 @@ superfluid/
   tests/
 ```
 
-`pyproject.toml` console scripts:
+`pyproject.toml` console script:
 ```
-superfluid = "superfluid_cli.cli:main"
-sfl = "superfluid_cli.cli:main"
+kinet = "kinet_cli.cli:main"
 ```
 
 ---
@@ -109,18 +112,18 @@ sfl = "superfluid_cli.cli:main"
 
 Two ways to give steps:
 
-1. **One string, split on `&&`:** `sfl run 'npm install && npm run build && npm test'`
-2. **One step per flag, no splitting:** `sfl run -s 'npm install' -s 'npm test' -o 'npm publish'`
+1. **One string, split on `&&`:** `kinet run 'npm install && npm run build && npm test'`
+2. **One step per flag, no splitting:** `kinet run -s 'npm install' -s 'npm test' -o 'npm publish'`
    - `-s` adds a normal step. `-o` adds a **run-once** step.
-3. **From a file:** `sfl run -f steps.txt` (one step per line, `#` comments, blank lines ignored).
-4. **Named:** `sfl run @release` (see `save`).
+3. **From a file:** `kinet run -f steps.txt` (one step per line, `#` comments, blank lines ignored).
+4. **Named:** `kinet run @release` (see `save`).
 
 ### Parser rules (`parser.py`)
 - Quote-aware tokenizer. Split only on `&&` at the top level (not inside single quotes, double quotes, or after a backslash escape).
 - **Refuse at top level** with a clear error (exit 2) and a suggestion to use `-s`: `||`, `;`, single `&`, `|&`, `$( )`, backticks, `<<` heredocs, `( )` subshells, unbalanced quotes.
 - Pipes (`|`) and redirects (`>`, `<`, `2>&1`) **inside** a step are allowed; the whole step runs in `/bin/sh -c`.
 - Empty steps (e.g. `a && && b`) are an error.
-- **Built-in steps** (handled by Superfluid, not the shell):
+- **Built-in steps** (handled by Kinet, not the shell):
   - A step that is exactly `cd <path>` updates the workflow's working directory for later steps.
   - A step that is exactly `export NAME=value` (one or more assignments) sets environment variables for later steps. Values are saved in state **only** if the name does not match `TOKEN|KEY|SECRET|PASSWORD|PASS|AUTH|CREDENTIAL` (case-insensitive). Otherwise the name is saved and a `env_not_saved` warning is given; after a restart the user must export it again.
 - `--dry-run` prints the parsed steps and runs nothing.
@@ -136,30 +139,30 @@ Every command acts on the **current workflow** (the newest workflow whose `cwd` 
 
 | Command | Behavior | Aliases |
 | --- | --- | --- |
-| `sfl` | Guided menu (terminal only). Otherwise prints status and `next` | |
-| `sfl run …` | Start a workflow (see section 4). Options: `--detach`, `--stall`, `--timeout`, `--notify`, `--dry-run` | `start` |
-| `sfl continue` | Resume from the first step not `done`/`skipped` | `resume`, `go` |
-| `sfl status` | Every step: state, duration, failure, next command | `st` |
-| `sfl retry [N] [--times K] [--delay S]` | Rerun failed step (or N), then continue. Retries only if asked | `again` |
-| `sfl skip [N]` | Mark skipped, then continue | |
-| `sfl replace [N] ['<cmd>']` | Swap a step's command, then continue. With no command: open the old command for editing (prefilled, `readline`) | `fix`, `edit` |
-| `sfl insert --before N '<cmd>'` / `--after N` | Add a step, then continue | `add` |
-| `sfl rerun N` | Mark step N and later steps `pending` | `invalidate` |
-| `sfl undo` | Revert the last `replace`/`insert`/`skip`/`rerun` using the edit log | |
-| `sfl pause` | Ask a running workflow (any terminal) to stop after the current step | `stop` |
-| `sfl explain [N]` | Compact failure summary (human or `--json`) | `why` |
-| `sfl export [--sh\|--md]` | Output the repaired sequence as a shell script or Markdown snippet | |
-| `sfl log [N]` | Print a step's saved output | |
-| `sfl history [--stats]` | Recent workflows; `--stats` adds totals of time not rerun | `ls` |
-| `sfl last` | Turn the last failed command(s) from shell history into a workflow (asks before running) | |
-| `sfl save <name>` | Save the current (repaired) step list under a name | |
-| `sfl abandon` | Close the current workflow without running more | |
-| `sfl clean [--older-than 30d]` | Delete old finished/abandoned state and logs | |
-| `sfl doctor` | Check install, state folder, permissions, stale locks, Python version | |
-| `sfl mcp` | Start the MCP server on stdin/stdout | |
-| `sfl completions <bash\|zsh\|fish>` | Print a completion script | |
-| `sfl prompt` | Short status for a shell prompt, e.g. `✗ 2/3`; prints nothing if no workflow waits | |
-| `sfl help [command\|all]` | Examples-first help | |
+| `kinet` | Guided menu (terminal only). Otherwise prints status and `next` | |
+| `kinet run …` | Start a workflow (see section 4). Options: `--detach`, `--stall`, `--timeout`, `--notify`, `--dry-run` | `start` |
+| `kinet continue` | Resume from the first step not `done`/`skipped` | `resume`, `go` |
+| `kinet status` | Every step: state, duration, failure, next command | `st` |
+| `kinet retry [N] [--times K] [--delay S]` | Rerun failed step (or N), then continue. Retries only if asked | `again` |
+| `kinet skip [N]` | Mark skipped, then continue | |
+| `kinet replace [N] ['<cmd>']` | Swap a step's command, then continue. With no command: open the old command for editing (prefilled, `readline`) | `fix`, `edit` |
+| `kinet insert --before N '<cmd>'` / `--after N` | Add a step, then continue | `add` |
+| `kinet rerun N` | Mark step N and later steps `pending` | `invalidate` |
+| `kinet undo` | Revert the last `replace`/`insert`/`skip`/`rerun` using the edit log | |
+| `kinet pause` | Ask a running workflow (any terminal) to stop after the current step | `stop` |
+| `kinet explain [N]` | Compact failure summary (human or `--json`) | `why` |
+| `kinet export [--sh\|--md]` | Output the repaired sequence as a shell script or Markdown snippet | |
+| `kinet log [N]` | Print a step's saved output | |
+| `kinet history [--stats]` | Recent workflows; `--stats` adds totals of time not rerun | `ls` |
+| `kinet last` | Turn the last failed command(s) from shell history into a workflow (asks before running) | |
+| `kinet save <name>` | Save the current (repaired) step list under a name | |
+| `kinet abandon` | Close the current workflow without running more | |
+| `kinet clean [--older-than 30d]` | Delete old finished/abandoned state and logs | |
+| `kinet doctor` | Check install, state folder, permissions, stale locks, Python version | |
+| `kinet mcp` | Start the MCP server on stdin/stdout | |
+| `kinet completions <bash\|zsh\|fish>` | Print a completion script | |
+| `kinet prompt` | Short status for a shell prompt, e.g. `✗ 2/3`; prints nothing if no workflow waits | |
+| `kinet help [command\|all]` | Examples-first help | |
 
 **Repair commands auto-continue** (`retry`, `skip`, `replace`, `insert`) unless `--no-run` is given.
 
@@ -189,7 +192,7 @@ One JSON file per workflow: `workflows/<id>.json`, lock `workflows/<id>.lock`, l
 
 ```json
 {
-  "superfluid": 1,
+  "kinet": 1,
   "id": "20261210-1432-k7q2",
   "state": "failed",
   "created_at": "2026-12-10T14:32:05Z",
@@ -223,10 +226,10 @@ One JSON file per workflow: `workflows/<id>.json`, lock `workflows/<id>.lock`, l
 6. A step `running` whose PID is dead or whose boot ID differs → `interrupted` with note "outcome unknown".
 
 ### Resume rule
-`continue` runs from the first step whose status is not `done` or `skipped`. Before running, compare saved per-step context with the current git HEAD/status. If they differ, warn which completed steps finished before the change and suggest `sfl rerun N`, then continue after a 3-second countdown (Ctrl+C to stop). In `--json` mode: no countdown, include warning `stale_context`. **Warn only; never block.**
+`continue` runs from the first step whose status is not `done` or `skipped`. Before running, compare saved per-step context with the current git HEAD/status. If they differ, warn which completed steps finished before the change and suggest `kinet rerun N`, then continue after a 3-second countdown (Ctrl+C to stop). In `--json` mode: no countdown, include warning `stale_context`. **Warn only; never block.**
 
 ### Run-once steps
-A step with `once: true` and `started_once: true` is never started again by `continue`, `retry` or `rerun`. Refuse with exit 7 and the message from mockup 19. `sfl rerun N --force-once` overrides after a confirmation (`--yes` in non-interactive mode).
+A step with `once: true` and `started_once: true` is never started again by `continue`, `retry` or `rerun`. Refuse with exit 7 and the message from mockup 19. `kinet rerun N --force-once` overrides after a confirmation (`--yes` in non-interactive mode).
 
 ### Side-effect warning list (heuristic, documented as such)
 Before **retrying**, **rerunning**, or **continuing into** a step that has already been attempted and matches any of these, ask for confirmation (or require `--yes`; an approval given via `retry`/`rerun` covers one start — owner decision 2026-12-10): `git push`, `npm publish`, `pip upload`/`twine upload`, `docker push`, `kubectl apply|delete`, `terraform apply|destroy`, `rm -rf`, `curl -X (POST|PUT|DELETE|PATCH)`, `deploy`, `release`, `migrate`. Warning code: `side_effect_risk`.
@@ -242,12 +245,12 @@ When a workflow finishes, add its time-not-rerun (sum of `duration_s` of steps t
 ## 7. Running steps (`runner.py`, `detach.py`)
 
 - Run each step as `["/bin/sh", "-c", cmd]` with the workflow's `cwd` and `env`, in a **new session** (`start_new_session=True`) so signals can go to its whole process group.
-- **Output capture (pseudo-terminal):** when stdout is a terminal, run the child on a pty (`pty`/`os.openpty`, `select` loop) so colors, progress bars and prompts behave normally, while also writing output to `logs/<id>/<n>.log` and keeping the last 40 lines as `stderr_tail`. Forward the user's keystrokes to the child. When not a terminal (or `--json`), use pipes: child output goes to **stderr** of Superfluid and to the log, so stdout stays clean for JSON.
+- **Output capture (pseudo-terminal):** when stdout is a terminal, run the child on a pty (`pty`/`os.openpty`, `select` loop) so colors, progress bars and prompts behave normally, while also writing output to `logs/<id>/<n>.log` and keeping the last 40 lines as `stderr_tail`. Forward the user's keystrokes to the child. When not a terminal (or `--json`), use pipes: child output goes to **stderr** of Kinet and to the log, so stdout stays clean for JSON.
 - **Signals:** on SIGINT/SIGTERM, forward to the child's process group, wait up to 5 s, then SIGKILL; mark `interrupted`; save; exit 130/143.
 - **Stall detection:** track time since the last output byte. Past `--stall` (default 10 minutes), mark `stalled`, stop the step (SIGTERM → SIGKILL), show mockup 18, exit 6. The last printed line is shown because it often reveals a hidden prompt.
 - **Non-interactive input:** in `--json` or non-terminal mode, the child's stdin is `/dev/null`, so a hidden "Continue? [y/N]" fails at once instead of hanging an agent.
 - **Timeout:** `--timeout` is a hard per-step limit; same handling as stall, exit 6.
-- **Pause:** `sfl pause` writes a `pause` request file; the runner checks it between steps and stops with state `paused`.
+- **Pause:** `kinet pause` writes a `pause` request file; the runner checks it between steps and stops with state `paused`.
 - **Detach (`--detach`):** double fork + `os.setsid`, redirect stdio to the log, background runner owns the lock and runs steps. The foreground prints mockup 17 and exits 0. `status`, `log`, `pause` work from any terminal. A restart still stops it; on next load the step becomes `interrupted (outcome unknown)`.
 - **Notifications (`--notify`):** on finish or failure, use `osascript -e 'display notification …'` on macOS or `notify-send` on Linux if present; silently skip if neither exists.
 
@@ -265,7 +268,7 @@ Restrained and readable. Two colors with meaning: green = done, red = failed; am
 
 **1. Run in progress**
 ```
-→ superfluid  3 steps  ·  ~/app  ·  id 20261210-1432-k7q2
+→ kinet  3 steps  ·  ~/app  ·  id 20261210-1432-k7q2
 
 ✓ 1/3  npm install                         41.2s
 ● 2/3  npm run build
@@ -293,12 +296,12 @@ workflow 20261210-1432-k7q2  ·  failed  ·  ~/app  ·  14:33
 ✗ 2  npm run build          exit 2   12.8s
 ○ 3  npm test
 
-Next: sfl continue
+Next: kinet continue
 ```
 
 **4. Replace and continue**
 ```
-$ sfl replace 2 'npm run build:prod'
+$ kinet replace 2 'npm run build:prod'
 ↻ step 2  npm run build  →  npm run build:prod
 
 ✓ 1/3  npm install                 done earlier · not rerun
@@ -315,13 +318,13 @@ $ sfl replace 2 'npm run build:prod'
 **6. Staleness warning**
 ```
 ! Files changed since steps 1–2 finished (git status differs).
-  They will not rerun. If that is wrong:  sfl rerun 1
+  They will not rerun. If that is wrong:  kinet rerun 1
   Continuing in 3s — press Ctrl+C to stop.
 ```
 
 **7. Retry with side-effect warning**
 ```
-$ sfl retry 4
+$ kinet retry 4
 ! Step 4 looks like it may change something outside this machine:
     git push origin main
   Running it again could repeat that change. Retry anyway? [y/N]
@@ -329,10 +332,10 @@ $ sfl retry 4
 
 **8. Unsupported syntax**
 ```
-✗ Superfluid can't split this safely: found '||' at top level.
+✗ Kinet can't split this safely: found '||' at top level.
   Supported between steps: &&
   Or give each step separately:
-    sfl run -s 'make || true' -s 'make test'
+    kinet run -s 'make || true' -s 'make test'
 ```
 
 **9. History**
@@ -343,10 +346,10 @@ ID                   STATE      STEPS  DIR        UPDATED
 20261208-2201-p0m1   paused     2/6    ~/data     2 days ago
 ```
 
-**10. Guided menu (`sfl`, workflow waiting)**
+**10. Guided menu (`kinet`, workflow waiting)**
 ```
-$ sfl
-Superfluid · ~/app · failed at step 2 of 3
+$ kinet
+Kinet · ~/app · failed at step 2 of 3
 
   ✓ 1  npm install
   ✗ 2  npm run build          exit 2
@@ -362,62 +365,62 @@ Choose:
 
 **11. Guided menu (nothing waiting)**
 ```
-$ sfl
+$ kinet
 No workflow waiting in ~/app.
 
-  Start one:      sfl run 'npm install && npm test'
-  Recover last:   sfl last      (last failed command: make deploy)
-  Past runs:      sfl history
+  Start one:      kinet run 'npm install && npm test'
+  Recover last:   kinet last      (last failed command: make deploy)
+  Past runs:      kinet history
 ```
 
 **12. Fix without retyping**
 ```
-$ sfl fix
+$ kinet fix
 Edit step 2 (Enter to save and continue, Ctrl+C to cancel):
 > npm run build:prod
 ```
 
 **13. Typo correction**
 ```
-$ sfl contniue
-Superfluid has no command 'contniue'. Did you mean continue? [Y/n]
+$ kinet contniue
+Kinet has no command 'contniue'. Did you mean continue? [Y/n]
 ```
 
 **14. Help, examples first**
 ```
-$ sfl help
-Superfluid — Keep moving.
+$ kinet help
+Kinet — Keep moving.
 
-  Run steps and keep progress     sfl run 'npm install && npm run build'
-  Pick up after a failure         sfl continue
-  Change the step that failed     sfl fix
-  See what went wrong             sfl why
-  Save the version that worked    sfl export
+  Run steps and keep progress     kinet run 'npm install && npm run build'
+  Pick up after a failure         kinet continue
+  Change the step that failed     kinet fix
+  See what went wrong             kinet why
+  Save the version that worked    kinet export
 
-  Every command: sfl help all   Details: sfl help <command>
+  Every command: kinet help all   Details: kinet help <command>
 ```
 
 **15. Explain**
 ```
-$ sfl explain
+$ kinet explain
 Step 2 of 3 failed: npm run build   (exit 2, 12.8s)
 Directory: ~/app   Git: main @ a1b2c3d, 2 files changed since step 1
 Last error lines:
   src/app.ts(14,3): error TS2304: Cannot find name 'config'.
 Done: 1 (npm install)   Still to run: 3 (npm test)
 
-For an AI assistant: sfl explain --json
+For an AI assistant: kinet explain --json
 ```
 
 **16. Export**
 ```
-$ sfl export --sh > setup.sh
+$ kinet export --sh > setup.sh
 ✓ Wrote 3 steps to setup.sh (1 repaired: step 2 is now npm run build:prod)
 ```
 Exported script:
 ```
 #!/bin/sh
-# Generated by Superfluid from workflow 20261210-1432-k7q2 (finished)
+# Generated by Kinet from workflow 20261210-1432-k7q2 (finished)
 set -e
 npm install
 npm run build:prod   # replaced 'npm run build' during repair
@@ -427,11 +430,11 @@ Skipped steps are written as comments. Built-in `cd`/`export` steps are written 
 
 **17. Detached run**
 ```
-$ sfl run --detach 'make data && make train && make report'
-→ superfluid  3 steps · detached · id 20261210-1610-p4c1
-  Safe to close this terminal. Check in with: sfl status
+$ kinet run --detach 'make data && make train && make report'
+→ kinet  3 steps · detached · id 20261210-1610-p4c1
+  Safe to close this terminal. Check in with: kinet status
 
-$ sfl status
+$ kinet status
 workflow 20261210-1610-p4c1 · detached · step 2 of 3 · 18m
 ✓ 1  make data      4m 12s
 ● 2  make train     13m 50s, still printing
@@ -443,25 +446,25 @@ workflow 20261210-1610-p4c1 · detached · step 2 of 3 · 18m
 ◌ 2/3  npm run deploy           stalled · no output for 10m
   It may be waiting for input. Last line printed:
     ? Deploy to production? (y/N)
-  Stopped the step. Next: sfl fix   (add a non-interactive flag such as --yes)
+  Stopped the step. Next: kinet fix   (add a non-interactive flag such as --yes)
 ```
 
 **19. Run-once protection**
 ```
-$ sfl rerun 4
+$ kinet rerun 4
 ✗ Step 4 is run-once and has already started:
     npm publish
-  Running it again could publish twice. To override: sfl rerun 4 --force-once
+  Running it again could publish twice. To override: kinet rerun 4 --force-once
 ```
 
 **20. Lifetime stats**
 ```
-$ sfl history --stats
+$ kinet history --stats
 This month:  23 workflows · 41 repairs · about 3.2 hours not rerun
 All time:   118 workflows · about 14.6 hours not rerun
 ```
 
-**21. Shell prompt segment** — `sfl prompt` prints `✗ 2/3` (or nothing), e.g. `~/app ✗ 2/3 $`
+**21. Shell prompt segment** — `kinet prompt` prints `✗ 2/3` (or nothing), e.g. `~/app ✗ 2/3 $`
 
 ### Discoverability rules (`menu.py`, `cli.py`)
 - Menus and prompts appear **only** when stdin and stdout are both terminals and `--json` is not set.
@@ -477,7 +480,7 @@ All time:   118 workflows · about 14.6 hours not rerun
 
 ```json
 {
-  "superfluid": 1,
+  "kinet": 1,
   "ok": false,
   "command": "continue",
   "workflow": {
@@ -488,40 +491,40 @@ All time:   118 workflows · about 14.6 hours not rerun
       {"n": 1, "cmd": "npm install", "status": "done", "exit": 0, "duration_s": 41.2, "once": false},
       {"n": 2, "cmd": "npm run build", "status": "failed", "exit": 2, "duration_s": 12.8,
        "stderr_tail": "src/app.ts(14,3): error TS2304: Cannot find name 'config'.",
-       "log": "/Users/me/.local/state/superfluid/logs/20261210-1432-k7q2/2.log", "once": false},
+       "log": "/Users/me/.local/state/kinet/logs/20261210-1432-k7q2/2.log", "once": false},
       {"n": 3, "cmd": "npm test", "status": "pending", "once": false}
     ]
   },
   "failed_step": 2,
   "warnings": [{"code": "stale_context", "message": "..."}],
   "next": [
-    {"action": "continue", "argv": ["sfl", "continue", "--json"]},
-    {"action": "replace", "argv": ["sfl", "replace", "2", "<cmd>", "--json"]},
-    {"action": "skip", "argv": ["sfl", "skip", "2", "--json"]}
+    {"action": "continue", "argv": ["kinet", "continue", "--json"]},
+    {"action": "replace", "argv": ["kinet", "replace", "2", "<cmd>", "--json"]},
+    {"action": "skip", "argv": ["kinet", "skip", "2", "--json"]}
   ],
   "time_saved_s": 41.2
 }
 ```
 
-- `"superfluid": 1` is the schema version. Within version 1, fields may be added, never removed or renamed.
+- `"kinet": 1` is the schema version. Within version 1, fields may be added, never removed or renamed.
 - Warning codes: `stale_context`, `side_effect_risk`, `env_not_saved`, `recovered_from_backup`, `stalled`, `run_once_refused`.
-- Errors: `{"superfluid":1,"ok":false,"error":{"code":"...","message":"..."}}` with the matching exit code.
-- `sfl explain --json` returns `{failed_step, cmd, exit, stderr_tail, git_changes, cwd, done_steps, remaining_steps}`.
+- Errors: `{"kinet":1,"ok":false,"error":{"code":"...","message":"..."}}` with the matching exit code.
+- `kinet explain --json` returns `{failed_step, cmd, exit, stderr_tail, git_changes, cwd, done_steps, remaining_steps}`.
 - `--events`: one JSON line per event on stdout: `step_started`, `step_output` (chunk), `step_finished`, `step_stalled`, `workflow_finished`.
 
-### MCP server (`sfl mcp`)
+### MCP server (`kinet mcp`)
 JSON-RPC 2.0 over stdin/stdout, newline-delimited, implemented with the standard library (`json`, `sys`). Implement `initialize`, `tools/list`, `tools/call`. Tools: `run`, `status`, `explain`, `replace`, `insert`, `skip`, `retry`, `continue`, `export`. Each tool calls the same internal functions as the CLI and returns the same JSON envelope as text content. Never prompt; return `needs_confirmation` errors instead.
 
 ### Agent docs
-- `docs/agents.md`: about 30 lines — when to wrap a command sequence in `sfl run --json`, how to read `failed_step` and `next`, how to repair with `replace`/`insert`/`skip`, how to resume.
-- `skills/superfluid/SKILL.md`: an Agent Skill with the same guidance and a frontmatter `name`/`description`.
+- `docs/agents.md`: about 30 lines — when to wrap a command sequence in `kinet run --json`, how to read `failed_step` and `next`, how to repair with `replace`/`insert`/`skip`, how to resume.
+- `skills/kinet/SKILL.md`: an Agent Skill with the same guidance and a frontmatter `name`/`description`.
 - A paste-in snippet for `AGENTS.md` / `CLAUDE.md` in the README.
 
 ---
 
 ## 10. Testing (`tests/`, `unittest` only)
 
-Every test uses a temporary `SUPERFLUID_HOME`. Steps are tiny shell commands (`true`, `false`, `exit 3`, `sleep 1`, `echo x >> counter`) so the suite runs fast.
+Every test uses a temporary `KINET_HOME`. Steps are tiny shell commands (`true`, `false`, `exit 3`, `sleep 1`, `echo x >> counter`) so the suite runs fast.
 
 | Layer | Must prove |
 | --- | --- |
@@ -540,7 +543,7 @@ Every test uses a temporary `SUPERFLUID_HOME`. Steps are tiny shell commands (`t
 | JSON contract | Output validates against `tests/schema_example.json`; stdout is pure JSON even when steps print a lot |
 | MCP | Scripted client sends real requests; every tool's response matches the JSON contract |
 | Golden output | `status` text with `NO_COLOR=1` matches snapshot files |
-| End-to-end | Installed `sfl` and `superfluid` commands run in subprocesses; exit codes checked |
+| End-to-end | The installed `kinet` command runs in subprocesses; exit codes checked |
 
 CI: GitHub Actions on `ubuntu-latest` and `macos-latest`, Python 3.9 and 3.13 (plus one version in between).
 
@@ -548,14 +551,14 @@ CI: GitHub Actions on `ubuntu-latest` and `macos-latest`, Python 3.9 and 3.13 (p
 
 ## 11. Packaging and release
 
-- `pipx install superfluid-cli` / `uv tool install superfluid-cli` (recommended in README), `pip install superfluid-cli`.
-- Zipapp (`python -m zipapp`) `superfluid.pyz` attached to each GitHub release.
-- The owner's own Homebrew tap: `brew install <owner>/tap/superfluid`.
+- `pipx install kinet-cli` / `uv tool install kinet-cli` (recommended in README), `pip install kinet-cli`.
+- Zipapp (`python -m zipapp`) `kinet.pyz` attached to each GitHub release.
+- The owner's own Homebrew tap: `brew install <owner>/tap/kinet`.
 - Release workflow: tag `vX.Y.Z` → build wheel, sdist, zipapp → publish to PyPI with **trusted publishing** (no stored token) → attach files to the GitHub release.
 - **Do not publish anything to PyPI, Homebrew or GitHub releases without the owner's explicit go-ahead.**
 
 ### README must include
-Logo (`assets/logo.png`), one-line description, the 60-second demo (run → fail → fix → continue), install commands, quoting rules (`sfl run '…'` needs quotes), supported syntax, the limitations list (fresh shell per step; `cd`/`export` built-ins only; pipes are not `pipefail`; time-saved is an estimate; no Windows yet), the agent snippet, and the MIT license.
+Logo (`assets/logo.png`), one-line description, the 60-second demo (run → fail → fix → continue), install commands, quoting rules (`kinet run '…'` needs quotes), supported syntax, the limitations list (fresh shell per step; `cd`/`export` built-ins only; pipes are not `pipefail`; time-saved is an estimate; no Windows yet), the agent snippet, and the MIT license.
 
 ---
 
@@ -564,7 +567,7 @@ Logo (`assets/logo.png`), one-line description, the 60-second demo (run → fail
 Work through these in order. Each step ends with tests passing. **At the end of each milestone, stop, summarize what was built and how to try it, and wait for the owner before starting the next milestone.**
 
 ### Milestone 1 — Core (about 3–5 hours)
-1. Repo setup: `pyproject.toml` with both entry points, `src/superfluid_cli/`, `tests/`, MIT license, README stub, `.gitignore`, GitHub Actions CI.
+1. Repo setup: `pyproject.toml` with the `kinet` entry point, `src/kinet_cli/`, `tests/`, MIT license, README stub, `.gitignore`, GitHub Actions CI.
 2. `parser.py` with tests first (section 4).
 3. `state.py`: dataclasses, atomic JSON, `.bak`, permissions, `flock`, state folder resolution, `stats.json` (section 6).
 4. `context.py`: cwd, git HEAD, status hash, boot ID (Linux `/proc/sys/kernel/random/boot_id`; macOS `sysctl -n kern.boottime`).
@@ -596,7 +599,7 @@ Work through these in order. Each step ends with tests passing. **At the end of 
 22. `explain`, `export --sh/--md`, `last` (read `$HISTFILE`, or `~/.zsh_history` / `~/.bash_history`), `save` / `run @name`, `run -f`.
 23. `--events` stream.
 24. `mcp.py` and its tests.
-25. `docs/agents.md`, `skills/superfluid/SKILL.md`, README.
+25. `docs/agents.md`, `skills/kinet/SKILL.md`, README.
 26. Packaging: release workflow, zipapp, Homebrew tap formula (prepared, not published), release checklist. Ask the owner before tagging v1.0.0.
 
 ---
@@ -619,9 +622,10 @@ Work through these in order. Each step ends with tests passing. **At the end of 
 | State location | Per-user state folder, never in the project |
 | License | MIT (confirmed 2026-12-10) |
 | Minimum Python | 3.9 |
-| Short command | `sfl` |
+| Command | `kinet` (single command; renamed from `superfluid`/`sfl` on 2026-12-10) |
 
 ### Open items to check before public release (owner)
-- Confirm nothing common already installs an `sfl` command; check the `superfluid` name on Homebrew.
-- Compare the logo with the Superfluid crypto protocol's logo so they can't be confused.
-- Trademark check with a lawyer only if Superfluid is ever sold commercially.
+- Done 2026-12-10: no Homebrew formula/cask, Debian package or known tool installs a `kinet` command; the
+  new logo (`assets/logo.png`) is the owner's. Known nearby names: KiNET (Signify's lighting protocol) and the
+  Keras team's `kinetic` command. See RELEASE.md.
+- Trademark check with a lawyer only if Kinet is ever sold commercially.

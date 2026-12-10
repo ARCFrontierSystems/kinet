@@ -20,7 +20,7 @@ jobs:
           python-version: "3.12"
       - name: Check the tag matches the package version
         run: |
-          version=$(python -c "import re; print(re.search(r'__version__ = \"(.+?)\"', open('src/superfluid_cli/__init__.py').read()).group(1))")
+          version=$(python -c "import re; print(re.search(r'__version__ = \"(.+?)\"', open('src/kinet_cli/__init__.py').read()).group(1))")
           if [ "v$version" != "$GITHUB_REF_NAME" ]; then
             echo "Tag $GITHUB_REF_NAME does not match version $version" >&2
             exit 1
@@ -30,12 +30,12 @@ jobs:
           python -m pip install build
           python -m build
       - name: Build zipapp
-        run: python scripts/build_zipapp.py release/superfluid.pyz
+        run: python scripts/build_zipapp.py release/kinet.pyz
       - name: Test the built wheel
         run: |
           python -m pip install dist/*.whl
           python -m unittest discover -s tests -v
-          python release/superfluid.pyz --version
+          python release/kinet.pyz --version
       - uses: actions/upload-artifact@v4
         with:
           name: dist
@@ -43,7 +43,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: zipapp
-          path: release/superfluid.pyz
+          path: release/kinet.pyz
 
   pypi:
     needs: build
@@ -76,4 +76,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-        run: gh release create "$GITHUB_REF_NAME" dist/* release/superfluid.pyz --repo "$REPO" --title "$GITHUB_REF_NAME" --generate-notes
+        run: gh release create "$GITHUB_REF_NAME" dist/* release/kinet.pyz --repo "$REPO" --title "$GITHUB_REF_NAME" --generate-notes

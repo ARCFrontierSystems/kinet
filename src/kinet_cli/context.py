@@ -107,7 +107,7 @@ def short_path(path: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Shell history, for `sfl last`.
+# Shell history, for `kinet last`.
 
 
 def history_files() -> list:
@@ -181,8 +181,8 @@ def read_history(path: str, limit_bytes: int = 256 * 1024) -> list:
     return commands
 
 
-def last_command(skip_prefixes=("sfl", "superfluid")) -> tuple:
-    """(command, history file) for the newest command that isn't Superfluid itself."""
+def last_command(skip_prefixes=("kinet",)) -> tuple:
+    """(command, history file) for the newest command that isn't Kinet itself."""
     for path in history_files():
         for cmd in reversed(read_history(path)):
             first = cmd.split(None, 1)[0] if cmd.split() else ""

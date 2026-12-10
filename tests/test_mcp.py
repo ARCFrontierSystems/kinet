@@ -66,7 +66,7 @@ class McpTests(TempHomeCase):
 
     def test_initialize_and_list(self):
         self.assertEqual(self.init["protocolVersion"], "2025-06-18")
-        self.assertEqual(self.init["serverInfo"]["name"], "superfluid")
+        self.assertEqual(self.init["serverInfo"]["name"], "kinet")
         self.assertIn("tools", self.init["capabilities"])
         tools = self.client.request("tools/list")["result"]["tools"]
         self.assertEqual([t["name"] for t in tools],
@@ -79,7 +79,7 @@ class McpTests(TempHomeCase):
         env, is_error = self.client.call("run", command="echo a >> c && test -f ok && echo c >> c")
         self.assertFalse(is_error)
         self.assertEqual((env["ok"], env["failed_step"], env["exit_code"]), (False, 2, 1))
-        self.assertEqual(env["next"][0]["argv"], ["sfl", "continue", "--json"])
+        self.assertEqual(env["next"][0]["argv"], ["kinet", "continue", "--json"])
 
         env, _ = self.client.call("status")
         self.assertEqual(env["command"], "status")

@@ -1,7 +1,7 @@
 """Machine-readable output.
 
 With --json every command prints exactly one JSON object to stdout and
-nothing else. `"superfluid": 1` is the schema version: within version 1
+nothing else. `"kinet": 1` is the schema version: within version 1
 fields may be added, never removed or renamed.
 """
 
@@ -12,13 +12,13 @@ import sys
 from typing import Any, Dict, List, Optional
 
 from . import parser, runner, state
-from .state import SflError, Workflow
+from .state import KinetError, Workflow
 
 SCHEMA = state.SCHEMA
 
 
 def _argv(*parts: str, wf_id: Optional[str] = None) -> List[str]:
-    argv = ["sfl", *parts]
+    argv = ["kinet", *parts]
     if wf_id:
         argv += ["--id", wf_id]
     return argv + ["--json"]
@@ -28,7 +28,7 @@ def next_actions(wf: Optional[Workflow], explicit_id: bool = False,
                  refused_step: Optional[int] = None) -> List[Dict[str, Any]]:
     """Commands an agent can run next. Only commands that exist are listed."""
     if wf is None:
-        return [{"action": "run", "argv": ["sfl", "run", "<cmd && cmd>", "--json"]}]
+        return [{"action": "run", "argv": ["kinet", "run", "<cmd && cmd>", "--json"]}]
     wf_id = wf.id if explicit_id else None
     if refused_step is not None:
         n = str(refused_step)
@@ -55,7 +55,7 @@ def next_actions(wf: Optional[Workflow], explicit_id: bool = False,
 
 def envelope(command: str, ok: bool, wf: Optional[Workflow] = None, explicit_id: bool = False,
              warnings: Optional[List[Dict[str, str]]] = None, **extra: Any) -> Dict[str, Any]:
-    out: Dict[str, Any] = {"superfluid": SCHEMA, "ok": ok, "command": command}
+    out: Dict[str, Any] = {"kinet": SCHEMA, "ok": ok, "command": command}
     if wf is not None:
         out["workflow"] = wf.public()
         problem = wf.problem_step()
@@ -79,12 +79,12 @@ def run_result(command: str, wf: Workflow, outcome: runner.Outcome, explicit_id:
     )
 
 
-def error(command: Optional[str], err: SflError, **extra: Any) -> Dict[str, Any]:
+def error(command: Optional[str], err: KinetError, **extra: Any) -> Dict[str, Any]:
     body: Dict[str, Any] = {"code": err.code, "message": err.message}
     if err.hint:
         body["hint"] = err.hint
     body.update(extra)
-    out: Dict[str, Any] = {"superfluid": SCHEMA, "ok": False, "command": command, "error": body}
+    out: Dict[str, Any] = {"kinet": SCHEMA, "ok": False, "command": command, "error": body}
     out["warnings"] = list(getattr(err, "warnings", None) or [])
     out["next"] = list(getattr(err, "next", None) or [])
     return out
@@ -93,12 +93,12 @@ def error(command: Optional[str], err: SflError, **extra: Any) -> Dict[str, Any]
 def parse_error(command: Optional[str], err: parser.ParseError) -> Dict[str, Any]:
     body: Dict[str, Any] = {
         "code": "unsupported_syntax",
-        "message": f"Superfluid can't split this safely: {err.message}",
+        "message": f"Kinet can't split this safely: {err.message}",
         "found": err.found,
     }
     if err.segments:
-        body["suggestion"] = ["sfl", "run"] + [x for s in err.segments for x in ("-s", s)] + ["--json"]
-    return {"superfluid": SCHEMA, "ok": False, "command": command, "error": body}
+        body["suggestion"] = ["kinet", "run"] + [x for s in err.segments for x in ("-s", s)] + ["--json"]
+    return {"kinet": SCHEMA, "ok": False, "command": command, "error": body}
 
 
 def emit(obj: Dict[str, Any]) -> None:
@@ -121,7 +121,7 @@ class EventsUI(runner.UI):
         self._decoder = self._decoder_factory("replace")
 
     def emit(self, event: str, **data: Any) -> None:
-        line = {"superfluid": SCHEMA, "event": event, "workflow": self.wf.id, "time": state.now_iso()}
+        line = {"kinet": SCHEMA, "event": event, "workflow": self.wf.id, "time": state.now_iso()}
         line.update(data)
         sys.stdout.write(json.dumps(line, ensure_ascii=False) + "\n")
         sys.stdout.flush()

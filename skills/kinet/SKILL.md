@@ -1,19 +1,19 @@
 ---
-name: superfluid
-description: Run multi-step shell command sequences (install, build, test, deploy) with Superfluid (`sfl`) so a failure can be repaired and resumed from the failed step instead of rerunning everything. Use when running two or more dependent shell commands, when a long build or test sequence fails part-way, or when the user mentions sfl or Superfluid.
+name: kinet
+description: Run multi-step shell command sequences (install, build, test, deploy) with Kinet (`kinet`) so a failure can be repaired and resumed from the failed step instead of rerunning everything. Use when running two or more dependent shell commands, when a long build or test sequence fails part-way, or when the user mentions kinet or Kinet.
 ---
 
-# Superfluid (`sfl`)
+# Kinet (`kinet`)
 
-Superfluid runs shell commands in order, saves progress after every step, and lets you repair a failed step
+Kinet runs shell commands in order, saves progress after every step, and lets you repair a failed step
 and continue from it. Earlier successful steps are never rerun. Always pass `--json` and read the result.
 
 ## Run
 
 ```sh
-sfl run --json 'npm install && npm run build && npm test'
-sfl run --json -s 'make || true' -s 'make test'   # one step per -s; no splitting
-sfl run --json -s 'npm ci' -o 'npm publish'       # -o: run-once, never started twice
+kinet run --json 'npm install && npm run build && npm test'
+kinet run --json -s 'make || true' -s 'make test'   # one step per -s; no splitting
+kinet run --json -s 'npm ci' -o 'npm publish'       # -o: run-once, never started twice
 ```
 
 Quote the sequence. Only `&&` separates steps; `||`, `;`, `&`, `$( )`, backticks, heredocs and subshells
@@ -27,7 +27,7 @@ JSON object; step output goes to stderr and to log files. Steps get no stdin, so
 - `next`: commands you can run next, as `argv` arrays.
 - Exit codes: the failed step's own code; 2 usage/unsupported syntax; 3 no workflow; 4 needs confirmation;
   5 locked by another process; 6 stalled or timed out; 7 run-once step refused.
-- `sfl explain --json`: failed step, command, exit, last error lines, git changes, done and remaining steps.
+- `kinet explain --json`: failed step, command, exit, last error lines, git changes, done and remaining steps.
 
 ## Repair and continue
 
@@ -35,12 +35,12 @@ Each of these changes the workflow and then continues from the failed step autom
 (add `--no-run` to only make the change):
 
 ```sh
-sfl replace 2 'npm run build:prod' --json   # new command for step 2
-sfl insert --before 2 'npm ci' --json       # add a step
-sfl skip 2 --json                           # skip step 2
-sfl retry --json                            # run the failed step again
-sfl continue --json                         # resume after fixing files yourself
-sfl undo --json                             # reverse the last repair
+kinet replace 2 'npm run build:prod' --json   # new command for step 2
+kinet insert --before 2 'npm ci' --json       # add a step
+kinet skip 2 --json                           # skip step 2
+kinet retry --json                            # run the failed step again
+kinet continue --json                         # resume after fixing files yourself
+kinet undo --json                             # reverse the last repair
 ```
 
 ## Rules
@@ -50,5 +50,5 @@ sfl undo --json                             # reverse the last repair
   `npm publish`). Re-run with `--yes` only if repeating that step is safe.
 - A stalled step (exit 6) is usually waiting for input: replace it with a non-interactive form (`--yes`, `-y`,
   `CI=1`).
-- Do not rerun completed steps by hand; use `sfl rerun N --json` only when their inputs changed.
-- When finished, `sfl export --sh` prints the repaired sequence as a script.
+- Do not rerun completed steps by hand; use `kinet rerun N --json` only when their inputs changed.
+- When finished, `kinet export --sh` prints the repaired sequence as a script.

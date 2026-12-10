@@ -13,7 +13,7 @@ from helpers import TempHomeCase
 
 class LogTests(TempHomeCase):
     def test_output_goes_to_log_and_stderr_not_stdout(self):
-        p = self.sfl("run", "printf 'marker%s\\n' -one && printf 'marker%s\\n' -two >&2")
+        p = self.kinet("run", "printf 'marker%s\\n' -one && printf 'marker%s\\n' -two >&2")
         self.assertEqual(p.returncode, 0)
         self.assertNotIn("marker-one", p.stdout)
         self.assertIn("marker-one", p.stderr)
@@ -25,43 +25,43 @@ class LogTests(TempHomeCase):
             self.assertEqual(stat.S_IMODE(os.stat(step["log"]).st_mode), 0o600)
 
     def test_log_command(self):
-        self.sfl("run", "-s", "echo hello", "-s", "echo boom >&2; exit 3")
-        p = self.sfl("log", "1")
+        self.kinet("run", "-s", "echo hello", "-s", "echo boom >&2; exit 3")
+        p = self.kinet("log", "1")
         self.assertEqual(p.returncode, 0)
         self.assertIn("hello", p.stdout)
-        p = self.sfl("log")  # defaults to the failed step
+        p = self.kinet("log")  # defaults to the failed step
         self.assertIn("boom", p.stdout)
-        p, data = self.sfl_json("log", "2")
+        p, data = self.kinet_json("log", "2")
         self.assertEqual(data["step"], 2)
         self.assertIn("boom", data["text"])
 
     def test_log_attempts_are_kept(self):
-        self.sfl("run", "-s", "echo try >> n; echo attempt-$(wc -l < n); false")
-        self.sfl("retry")
-        p = self.sfl("log", "1")
+        self.kinet("run", "-s", "echo try >> n; echo attempt-$(wc -l < n); false")
+        self.kinet("retry")
+        p = self.kinet("log", "1")
         self.assertIn("attempt 1", p.stdout)
         self.assertIn("attempt 2", p.stdout)
 
     def test_failure_tail(self):
-        p, data = self.sfl_json("run", "-s", "seq 1 100; echo 'src/app.ts(14,3): error TS2304' >&2; exit 2")
+        p, data = self.kinet_json("run", "-s", "seq 1 100; echo 'src/app.ts(14,3): error TS2304' >&2; exit 2")
         step = data["workflow"]["steps"][0]
         lines = step["stderr_tail"].split("\n")
         self.assertEqual(len(lines), 40)
         self.assertEqual(lines[-1], "src/app.ts(14,3): error TS2304")
         self.assertTrue(step["log"].endswith("1.log"))
-        p = self.sfl("status")
+        p = self.kinet("status")
         self.assertIn("  src/app.ts(14,3): error TS2304", p.stdout)
-        p = self.sfl("continue")
+        p = self.kinet("continue")
         self.assertIn("  src/app.ts(14,3): error TS2304", p.stdout)
 
     def test_no_log_yet(self):
-        self.sfl("run", "-s", "cd .", "-s", "false")
-        p, data = self.sfl_json("log", "1")
+        self.kinet("run", "-s", "cd .", "-s", "false")
+        p, data = self.kinet_json("log", "1")
         self.assertEqual(data["error"]["code"], "no_log")
 
     def test_renumbered_steps_get_their_own_log(self):
-        self.sfl("run", "-s", "echo first", "-s", "false")
-        self.sfl("insert", "--before", "1", "echo inserted")
+        self.kinet("run", "-s", "echo first", "-s", "false")
+        self.kinet("insert", "--before", "1", "echo inserted")
         logs = [s.get("log") for s in self.only_state()["steps"]]
         self.assertEqual(len(set(logs)), 3, logs)
 
@@ -69,57 +69,57 @@ class LogTests(TempHomeCase):
 class StallTests(TempHomeCase):
     def test_stall_stops_quiet_step(self):
         t0 = time.time()
-        p, data = self.sfl_json("run", "--stall", "1s", "-s", "printf '? Deploy to production? (y/N) '; sleep 30")
+        p, data = self.kinet_json("run", "--stall", "1s", "-s", "printf '? Deploy to production? (y/N) '; sleep 30")
         self.assertLess(time.time() - t0, 10)
         self.assertEqual(p.returncode, 6)
         step = data["workflow"]["steps"][0]
         self.assertEqual(step["status"], "stalled")
         self.assertEqual(step["note"], "no output for 1s")
         self.assertIn("stalled", [w["code"] for w in data["warnings"]])
-        p = self.sfl("status")
+        p = self.kinet("status")
         self.assertIn("stalled · no output for 1s", p.stdout)
 
     def test_stall_screen(self):
-        p = self.sfl("run", "--stall", "1s", "-s", "printf '? Deploy to production? (y/N) '; sleep 30")
+        p = self.kinet("run", "--stall", "1s", "-s", "printf '? Deploy to production? (y/N) '; sleep 30")
         self.assertEqual(p.returncode, 6)
         self.assertIn("It may be waiting for input. Last line printed:", p.stdout)
         self.assertIn("    ? Deploy to production? (y/N)", p.stdout)
-        self.assertIn("Next: sfl fix", p.stdout)
+        self.assertIn("Next: kinet fix", p.stdout)
 
     def test_stall_setting_is_kept_for_continue(self):
-        self.sfl("run", "--stall", "1s", "-s", "test -f ok || sleep 30", "-s", "echo b")
+        self.kinet("run", "--stall", "1s", "-s", "test -f ok || sleep 30", "-s", "echo b")
         t0 = time.time()
-        p = self.sfl("continue")
+        p = self.kinet("continue")
         self.assertEqual(p.returncode, 6)
         self.assertLess(time.time() - t0, 10)
         self.assertEqual(self.only_state()["limits"]["stall_s"], 1.0)
-        self.assertEqual(self.sfl("continue", "--stall", "off", "--timeout", "1s").returncode, 6)
+        self.assertEqual(self.kinet("continue", "--stall", "off", "--timeout", "1s").returncode, 6)
         self.assertEqual(self.only_state()["limits"], {"stall_s": None, "timeout_s": 1.0})
 
     def test_output_keeps_a_step_alive(self):
-        p = self.sfl("run", "--stall", "1s", "-s", "for i in 1 2 3 4; do echo $i; sleep 0.5; done")
+        p = self.kinet("run", "--stall", "1s", "-s", "for i in 1 2 3 4; do echo $i; sleep 0.5; done")
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
 
     def test_timeout(self):
-        p, data = self.sfl_json("run", "--timeout", "1s", "-s", "while true; do echo tick; sleep 0.2; done")
+        p, data = self.kinet_json("run", "--timeout", "1s", "-s", "while true; do echo tick; sleep 0.2; done")
         self.assertEqual(p.returncode, 6)
         self.assertEqual(data["workflow"]["steps"][0]["note"], "timed out after 1s")
 
     def test_default_stall_is_ten_minutes(self):
-        self.sfl("run", "true")
+        self.kinet("run", "true")
         self.assertEqual(self.only_state()["limits"], {"stall_s": 600.0, "timeout_s": None})
 
     def test_stdin_is_dev_null_without_a_terminal(self):
         t0 = time.time()
-        p, data = self.sfl_json("run", "-s", "read answer || exit 9")
+        p, data = self.kinet_json("run", "-s", "read answer || exit 9")
         self.assertEqual(p.returncode, 9)
         self.assertLess(time.time() - t0, 5)
-        p = self.sfl("run", "-s", "read answer || exit 9", input="yes\n")
+        p = self.kinet("run", "-s", "read answer || exit 9", input="yes\n")
         self.assertEqual(p.returncode, 9)  # piped input is not passed to steps
 
 
 class TerminalTests(TempHomeCase):
-    """Steps run on a pseudo-terminal when Superfluid is in one."""
+    """Steps run on a pseudo-terminal when Kinet is in one."""
 
     def test_step_sees_a_terminal_and_output_is_logged(self):
         code, out = self.run_pty("run", "-s", "test -t 0 && test -t 1 && echo IS-A-$((1+1))-TTY")
@@ -141,10 +141,10 @@ class TerminalTests(TempHomeCase):
         self.assertIn("Interrupted at step 1", out)
 
     def test_terminal_is_restored(self):
-        # After sfl exits (even on Ctrl+C), the user's terminal is back in normal line mode.
+        # After kinet exits (even on Ctrl+C), the user's terminal is back in normal line mode.
         import shlex, sys
-        sfl = " ".join(shlex.quote(a) for a in self.argv())
-        shell = f"{sfl} run 'sleep 30'; stty -a | grep -Eo '(-)?icanon' | head -1"
+        kinet = " ".join(shlex.quote(a) for a in self.argv())
+        shell = f"{kinet} run 'sleep 30'; stty -a | grep -Eo '(-)?icanon' | head -1"
         code, out = self.run_pty(argv=["/bin/sh", "-c", shell], script=[(b"1/1  sleep 30", b"\x03")])
         self.assertEqual(out.strip().splitlines()[-1], "icanon", out)
 
@@ -155,11 +155,11 @@ class DetachTests(TempHomeCase):
 
     def test_detached_run_survives_and_reports(self):
         t0 = time.time()
-        p = self.sfl("run", "--detach", "echo a >> out && sleep 1.5 && echo b >> out")
+        p = self.kinet("run", "--detach", "echo a >> out && sleep 1.5 && echo b >> out")
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertLess(time.time() - t0, 3)
         self.assertIn("Safe to close this terminal", p.stdout)
-        p, data = self.sfl_json("status")
+        p, data = self.kinet_json("status")
         self.assertEqual(data["workflow"]["state"], "detached")
         self.wait_state("finished")
         self.assertEqual(self.read_lines("out"), ["a", "b"])
@@ -167,7 +167,7 @@ class DetachTests(TempHomeCase):
         self.assertTrue(os.path.exists(os.path.join(self.home, "logs", wf["id"], "runner.log")))
 
     def test_detached_json(self):
-        p, data = self.sfl_json("run", "--detach", "sleep 0.5")
+        p, data = self.kinet_json("run", "--detach", "sleep 0.5")
         self.assertEqual(p.returncode, 0)
         self.assertTrue(data["ok"])
         self.assertEqual(data["workflow"]["state"], "detached")
@@ -175,30 +175,30 @@ class DetachTests(TempHomeCase):
         self.wait_state("finished")
 
     def test_detached_failure_is_recorded(self):
-        self.sfl("run", "--detach", "true && exit 4")
+        self.kinet("run", "--detach", "true && exit 4")
         self.wait_state("failed")
-        p = self.sfl("continue")
+        p = self.kinet("continue")
         self.assertEqual(p.returncode, 4)
 
     def test_killed_runner_means_outcome_unknown(self):
-        self.sfl("run", "--detach", "sleep 30")
+        self.kinet("run", "--detach", "sleep 30")
         child = self.wait_running_pid()
         runner_pid = self.only_state()["runner"]["pid"]
         os.kill(runner_pid, signal.SIGKILL)
         os.killpg(child, signal.SIGKILL)
         time.sleep(0.3)
-        p, data = self.sfl_json("status")
+        p, data = self.kinet_json("status")
         self.assertEqual(data["workflow"]["steps"][0]["note"], "outcome unknown")
 
     def test_pause_from_another_terminal(self):
-        self.sfl("run", "--detach", "echo one >> p && sleep 1 && echo two >> p")
+        self.kinet("run", "--detach", "echo one >> p && sleep 1 && echo two >> p")
         self.wait_running_pid(step_index=1)
-        p = self.sfl("pause")
+        p = self.kinet("pause")
         self.assertEqual(p.returncode, 0)
         self.assertIn("pause after the step it is running", p.stdout)
         self.wait_state("paused")
         self.assertEqual(self.read_lines("p"), ["one"])
-        self.assertEqual(self.sfl("continue").returncode, 0)
+        self.assertEqual(self.kinet("continue").returncode, 0)
         self.assertEqual(self.read_lines("p"), ["one", "two"])
 
 
@@ -206,7 +206,7 @@ class PauseAbandonTests(TempHomeCase):
     def test_pause_foreground_run(self):
         proc = self.spawn("run", "sleep 1 && echo two >> p")
         self.wait_running_pid()
-        self.assertEqual(self.sfl("stop").returncode, 0)
+        self.assertEqual(self.kinet("stop").returncode, 0)
         out, err = proc.communicate(timeout=15)
         self.assertEqual(proc.returncode, 1, out + err)
         self.assertIn("Paused before step 2", out)
@@ -214,40 +214,40 @@ class PauseAbandonTests(TempHomeCase):
         self.assertEqual(self.read_lines("p"), [])
 
     def test_pause_when_not_running(self):
-        self.sfl("run", "false")
-        p = self.sfl("pause")
+        self.kinet("run", "false")
+        p = self.kinet("pause")
         self.assertEqual(p.returncode, 0)
         self.assertIn("isn't running", p.stdout)
         self.assertFalse(os.path.exists(os.path.join(self.home, "workflows", self.only_state()["id"] + ".pause")))
 
     def test_old_pause_request_does_not_stop_a_new_run(self):
-        self.sfl("run", "false && true")
+        self.kinet("run", "false && true")
         wf_id = self.only_state()["id"]
         with open(os.path.join(self.home, "workflows", wf_id + ".pause"), "w") as f:
             f.write("old")
-        self.assertEqual(self.sfl("replace", "1", "true").returncode, 0)
+        self.assertEqual(self.kinet("replace", "1", "true").returncode, 0)
 
     def test_abandon(self):
-        _, data = self.sfl_json("run", "false")
+        _, data = self.kinet_json("run", "false")
         wf_id = data["workflow"]["id"]
-        p = self.sfl("abandon")
+        p = self.kinet("abandon")
         self.assertEqual(p.returncode, 0)
         self.assertEqual(self.only_state()["state"], "abandoned")
-        self.assertEqual(self.sfl("continue").returncode, 3)
-        p, data = self.sfl_json("continue", "--id", wf_id)
+        self.assertEqual(self.kinet("continue").returncode, 3)
+        p, data = self.kinet_json("continue", "--id", wf_id)
         self.assertEqual((p.returncode, data["error"]["code"]), (3, "abandoned"))
 
     def test_abandon_running_workflow_refused(self):
         proc = self.spawn("run", "sleep 2")
         self.wait_running_pid()
-        p = self.sfl("abandon")
+        p = self.kinet("abandon")
         self.assertEqual(p.returncode, 5)
-        self.assertIn("sfl pause", p.stderr)
+        self.assertIn("kinet pause", p.stderr)
         proc.communicate(timeout=15)
 
     def test_no_workflow_message_mentions_last_one(self):
-        _, data = self.sfl_json("run", "true")
-        p = self.sfl("status")
+        _, data = self.kinet_json("run", "true")
+        p = self.kinet("status")
         self.assertEqual(p.returncode, 3)
         self.assertIn(f"The last one here, {data['workflow']['id']}, finished", p.stderr)
 
@@ -264,36 +264,36 @@ class CleanDoctorTests(TempHomeCase):
         return data["id"]
 
     def test_clean_removes_only_old_closed_workflows(self):
-        self.sfl("run", "echo hi")
+        self.kinet("run", "echo hi")
         old_id = self.age(40)
-        self.sfl("run", "echo hi")  # finished, recent
-        self.sfl("run", "false")  # open
-        p, data = self.sfl_json("clean", "--dry-run")
+        self.kinet("run", "echo hi")  # finished, recent
+        self.kinet("run", "false")  # open
+        p, data = self.kinet_json("clean", "--dry-run")
         self.assertEqual(data["removed"], [old_id])
         self.assertEqual(len(self.state_files()), 3)
-        p, data = self.sfl_json("clean")
+        p, data = self.kinet_json("clean")
         self.assertEqual(data["removed"], [old_id])
         self.assertEqual(len(self.state_files()), 2)
         self.assertFalse(os.path.exists(os.path.join(self.home, "logs", old_id)))
-        p, data = self.sfl_json("clean", "--older-than", "0s")
+        p, data = self.kinet_json("clean", "--older-than", "0s")
         self.assertEqual(len(data["removed"]), 1)  # the recent finished one; the open one stays
         self.assertEqual(self.only_state()["state"], "failed")
 
     def test_doctor(self):
-        self.sfl("run", "true")
-        p = self.sfl("doctor")
+        self.kinet("run", "true")
+        p = self.kinet("doctor")
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertIn("python", p.stdout)
-        p, data = self.sfl_json("doctor")
+        p, data = self.kinet_json("doctor")
         names = {c["name"]: c["status"] for c in data["checks"]}
         self.assertEqual(names["python"], "ok")
         self.assertEqual(names["permissions"], "ok")
         os.chmod(self.state_files()[0], 0o644)
-        _, data = self.sfl_json("doctor")
+        _, data = self.kinet_json("doctor")
         self.assertEqual({c["name"]: c["status"] for c in data["checks"]}["permissions"], "warn")
 
     def test_doctor_repairs_stale_runner(self):
-        _, data = self.sfl_json("run", "true")
+        _, data = self.kinet_json("run", "true")
         path = self.state_files()[0]
         with open(path) as f:
             wf = json.load(f)
@@ -301,7 +301,7 @@ class CleanDoctorTests(TempHomeCase):
         wf["steps"][0]["status"] = "running"
         with open(path, "w") as f:
             json.dump(wf, f)
-        _, data = self.sfl_json("doctor")
+        _, data = self.kinet_json("doctor")
         self.assertEqual({c["name"]: c["status"] for c in data["checks"]}["stale_locks"], "warn")
         self.assertEqual(self.only_state()["steps"][0]["status"], "interrupted")
 

@@ -1,4 +1,4 @@
-"""Allow `python -m superfluid_cli`."""
+"""Allow `python -m kinet_cli`."""
 
 import sys
 

@@ -1,11 +1,11 @@
-"""Run a workflow in the background (`sfl run --detach`).
+"""Run a workflow in the background (`kinet run --detach`).
 
 The foreground process takes the workflow's lock, then double-forks. The
 background runner inherits the lock (flock locks belong to the open file, so
 the parent simply closes its copy without unlocking), starts a new session so
 closing the terminal does not stop it, sends its own output to
-logs/<id>/runner.log, and runs the steps. `sfl status`, `sfl log` and
-`sfl pause` work from any terminal. A restart still stops it; the next load
+logs/<id>/runner.log, and runs the steps. `kinet status`, `kinet log` and
+`kinet pause` work from any terminal. A restart still stops it; the next load
 then marks the running step "interrupted (outcome unknown)".
 """
 

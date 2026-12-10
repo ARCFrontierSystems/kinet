@@ -30,7 +30,7 @@ _WHAT = {
 
 
 class ParseError(Exception):
-    """A command string Superfluid will not split.
+    """A command string Kinet will not split.
 
     `found` names the construct (e.g. "'||'"), `message` is a full sentence,
     and `segments` is a best-effort split on `&&` used to suggest `-s` steps
@@ -320,7 +320,7 @@ def _simple_words(cmd: str) -> Optional[List[str]]:
 
 
 def builtin(cmd: str) -> Optional[Builtin]:
-    """Recognize a step Superfluid handles itself, or return None."""
+    """Recognize a step Kinet handles itself, or return None."""
     words = _simple_words(cmd.strip())
     if not words:
         return None
@@ -362,7 +362,7 @@ def redact_secret_exports(cmd: str) -> Tuple[str, List[str]]:
 
 # ---------------------------------------------------------------------------
 # Side-effect heuristic. Before retrying or rerunning a step that matches,
-# Superfluid asks first. This is a heuristic list, not a guarantee.
+# Kinet asks first. This is a heuristic list, not a guarantee.
 
 SIDE_EFFECT_PATTERNS = [
     (r"\bgit\s+push\b", "git push"),

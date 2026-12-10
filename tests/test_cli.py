@@ -7,8 +7,8 @@ import unittest
 
 from helpers import ROOT, TempHomeCase
 
-from superfluid_cli import cli, render
-from superfluid_cli.state import SflError
+from kinet_cli import cli, render
+from kinet_cli.state import KinetError
 
 SCHEMA_EXAMPLE = os.path.join(ROOT, "tests", "schema_example.json")
 GOLDEN = os.path.join(ROOT, "tests", "golden")
@@ -28,7 +28,7 @@ class Shape:
     optional values); required keys must be present.
     """
 
-    REQUIRED_TOP = ("superfluid", "ok", "command", "warnings", "next")
+    REQUIRED_TOP = ("kinet", "ok", "command", "warnings", "next")
     REQUIRED_STEP = ("n", "cmd", "status", "once")
     NULLABLE = ("failed_step", "exit", "duration_s", "command", "workflow")
 
@@ -54,20 +54,20 @@ class Shape:
     def envelope(self, data):
         for k in self.REQUIRED_TOP:
             self.t.assertIn(k, data)
-        self.t.assertEqual(data["superfluid"], 1)
+        self.t.assertEqual(data["kinet"], 1)
         self.check(data)
         if data.get("workflow"):
             for s in data["workflow"]["steps"]:
                 for k in self.REQUIRED_STEP:
                     self.t.assertIn(k, s)
             for a in data["next"]:
-                self.t.assertEqual(a["argv"][0], "sfl")
+                self.t.assertEqual(a["argv"][0], "kinet")
                 self.t.assertEqual(a["argv"][-1], "--json")
 
 
 class JsonContractTests(TempHomeCase):
     def test_run_failure_envelope(self):
-        p, data = self.sfl_json("run", "echo hi && exit 2 && echo never")
+        p, data = self.kinet_json("run", "echo hi && exit 2 && echo never")
         self.assertEqual(p.returncode, 2)
         Shape(self).envelope(data)
         self.assertFalse(data["ok"])
@@ -75,14 +75,14 @@ class JsonContractTests(TempHomeCase):
         self.assertEqual(data["failed_step"], 2)
         self.assertEqual(data["workflow"]["state"], "failed")
         self.assertEqual([a["action"] for a in data["next"]], ["continue", "replace", "insert", "skip", "status"])
-        self.assertEqual(data["next"][0]["argv"], ["sfl", "continue", "--json"])
-        self.assertEqual(data["next"][1]["argv"], ["sfl", "replace", "2", "<cmd>", "--json"])
-        self.assertEqual(data["next"][3]["argv"], ["sfl", "skip", "2", "--json"])
+        self.assertEqual(data["next"][0]["argv"], ["kinet", "continue", "--json"])
+        self.assertEqual(data["next"][1]["argv"], ["kinet", "replace", "2", "<cmd>", "--json"])
+        self.assertEqual(data["next"][3]["argv"], ["kinet", "skip", "2", "--json"])
 
     def test_continue_finished_envelope(self):
-        self.sfl("run", "sleep 0.6 && test -f ok")
+        self.kinet("run", "sleep 0.6 && test -f ok")
         open(os.path.join(self.work, "ok"), "w").close()
-        p, data = self.sfl_json("continue")
+        p, data = self.kinet_json("continue")
         self.assertEqual(p.returncode, 0)
         Shape(self).envelope(data)
         self.assertTrue(data["ok"])
@@ -92,14 +92,14 @@ class JsonContractTests(TempHomeCase):
         self.assertEqual(data["next"], [])
 
     def test_status_envelope(self):
-        self.sfl("run", "false")
-        p, data = self.sfl_json("status")
+        self.kinet("run", "false")
+        p, data = self.kinet_json("status")
         self.assertEqual(p.returncode, 0)
         Shape(self).envelope(data)
         self.assertEqual(data["command"], "status")
 
     def test_stdout_is_pure_json_when_steps_print_a_lot(self):
-        p, data = self.sfl_json("run", "seq 1 20000 && echo done && seq 1 100 >&2")
+        p, data = self.kinet_json("run", "seq 1 20000 && echo done && seq 1 100 >&2")
         self.assertEqual(p.returncode, 0)
         self.assertEqual(p.stdout.count("\n"), 1)
         self.assertIn("20000", p.stderr)  # step output went to stderr
@@ -115,27 +115,27 @@ class JsonContractTests(TempHomeCase):
         ]
         for args, code, err in cases:
             with self.subTest(args=args):
-                p, data = self.sfl_json(*args)
+                p, data = self.kinet_json(*args)
                 self.assertEqual(p.returncode, code, p.stderr)
-                self.assertEqual(data["superfluid"], 1)
+                self.assertEqual(data["kinet"], 1)
                 self.assertFalse(data["ok"])
                 self.assertEqual(data["error"]["code"], err)
                 self.assertTrue(data["error"]["message"])
 
     def test_parse_error_suggestion(self):
-        _, data = self.sfl_json("run", "make || true && make test")
+        _, data = self.kinet_json("run", "make || true && make test")
         self.assertEqual(data["error"]["suggestion"],
-                         ["sfl", "run", "-s", "make || true", "-s", "make test", "--json"])
+                         ["kinet", "run", "-s", "make || true", "-s", "make test", "--json"])
 
     def test_history_json(self):
-        self.sfl("run", "true")
-        self.sfl("run", "false")
-        p, data = self.sfl_json("history")
+        self.kinet("run", "true")
+        self.kinet("run", "false")
+        p, data = self.kinet_json("history")
         self.assertEqual(p.returncode, 0)
         self.assertEqual([w["state"] for w in data["workflows"]], ["failed", "finished"])
 
     def test_dry_run_json(self):
-        p, data = self.sfl_json("run", "--dry-run", "cd x && ls")
+        p, data = self.kinet_json("run", "--dry-run", "cd x && ls")
         self.assertEqual(p.returncode, 0)
         self.assertEqual(data["steps"], [{"n": 1, "cmd": "cd x", "builtin": True, "once": False},
                                          {"n": 2, "cmd": "ls", "builtin": False, "once": False}])
@@ -144,83 +144,83 @@ class JsonContractTests(TempHomeCase):
 
 class HumanOutputTests(TempHomeCase):
     def test_failure_screen(self):
-        p = self.sfl("run", "echo one && exit 2 && echo three")
+        p = self.kinet("run", "echo one && exit 2 && echo three")
         self.assertEqual(p.returncode, 2)
-        self.assertIn("→ superfluid  3 steps", p.stdout)
+        self.assertIn("→ kinet  3 steps", p.stdout)
         self.assertIn("✗ 2/3  exit 2", p.stdout)
         self.assertIn("○ 3/3  echo three", p.stdout)
         self.assertIn("Stopped at step 2. Step 1 is saved and will not rerun.", p.stdout)
-        self.assertTrue(p.stdout.rstrip().splitlines()[-1].startswith("Next: sfl continue"))
+        self.assertTrue(p.stdout.rstrip().splitlines()[-1].startswith("Next: kinet continue"))
 
     def test_finish_screen_reports_estimate(self):
-        self.sfl("run", "sleep 1.1 && test -f ok")
+        self.kinet("run", "sleep 1.1 && test -f ok")
         open(os.path.join(self.work, "ok"), "w").close()
-        p = self.sfl("continue")
+        p = self.kinet("continue")
         self.assertIn("✓ Finished 2 steps", p.stdout)
         self.assertIn("About 1s saved by not rerunning step 1 (based on its last run time).", p.stdout)
 
     def test_unsupported_syntax_screen(self):
-        p = self.sfl("run", "make || true && make test")
+        p = self.kinet("run", "make || true && make test")
         self.assertEqual(p.returncode, 2)
         self.assertEqual(p.stderr.splitlines(), [
-            "✗ Superfluid can't split this safely: found '||' at top level.",
+            "✗ Kinet can't split this safely: found '||' at top level.",
             "  Supported between steps: &&",
             "  Or give each step separately:",
-            "    sfl run -s 'make || true' -s 'make test'",
+            "    kinet run -s 'make || true' -s 'make test'",
         ])
 
     def test_dry_run_runs_nothing(self):
-        p = self.sfl("run", "--dry-run", "touch made && echo x")
+        p = self.kinet("run", "--dry-run", "touch made && echo x")
         self.assertEqual(p.returncode, 0)
         self.assertIn("1  touch made", p.stdout)
         self.assertFalse(os.path.exists(os.path.join(self.work, "made")))
         self.assertEqual(self.state_files(), [])
 
     def test_steps_with_s_are_not_split(self):
-        p, data = self.sfl_json("run", "-s", "false || echo ok", "-s", "echo a; echo b")
+        p, data = self.kinet_json("run", "-s", "false || echo ok", "-s", "echo a; echo b")
         self.assertEqual(p.returncode, 0)
         self.assertEqual([s["cmd"] for s in data["workflow"]["steps"]], ["false || echo ok", "echo a; echo b"])
 
     def test_run_rejects_both_forms(self):
-        self.assertEqual(self.sfl("run", "a", "-s", "b").returncode, 2)
+        self.assertEqual(self.kinet("run", "a", "-s", "b").returncode, 2)
 
     def test_ascii_fallback(self):
         env = dict(self.env, PYTHONIOENCODING="ascii")
-        p = self.sfl("run", "true && false", env=env)
+        p = self.kinet("run", "true && false", env=env)
         self.assertIn("ok 1/2", p.stdout)
         self.assertIn("x  2/2", p.stdout)
         self.assertNotIn("✓", p.stdout)
         p.stdout.encode("ascii")
 
     def test_no_color_in_pipes(self):
-        p = self.sfl("run", "true && false")
+        p = self.kinet("run", "true && false")
         self.assertNotIn("\033[", p.stdout + p.stderr)
 
-    def test_bare_sfl(self):
-        p = self.sfl()
+    def test_bare_kinet(self):
+        p = self.kinet()
         self.assertEqual(p.returncode, 0)
         self.assertIn("No workflow waiting", p.stdout)
-        self.sfl("run", "false")
-        p = self.sfl()
-        self.assertIn("Next: sfl continue", p.stdout)
+        self.kinet("run", "false")
+        p = self.kinet()
+        self.assertIn("Next: kinet continue", p.stdout)
 
     def test_id_hint_outside_the_workflow_dir(self):
-        _, data = self.sfl_json("run", "false")
+        _, data = self.kinet_json("run", "false")
         wf_id = data["workflow"]["id"]
-        p = self.sfl("status", "--id", wf_id, cwd=self.tmp)
-        self.assertIn(f"Next: sfl continue --id {wf_id}", p.stdout)
-        p = self.sfl("continue", "--id", wf_id, cwd=self.tmp)
+        p = self.kinet("status", "--id", wf_id, cwd=self.tmp)
+        self.assertIn(f"Next: kinet continue --id {wf_id}", p.stdout)
+        p = self.kinet("continue", "--id", wf_id, cwd=self.tmp)
         self.assertEqual(p.returncode, 1)
-        self.assertIn(f"sfl continue --id {wf_id}", p.stdout)
+        self.assertIn(f"kinet continue --id {wf_id}", p.stdout)
 
     def test_new_run_mentions_waiting_workflow(self):
-        _, data = self.sfl_json("run", "false")
-        p = self.sfl("run", "true")
-        self.assertIn(f"sfl continue --id {data['workflow']['id']}", p.stdout)
+        _, data = self.kinet_json("run", "false")
+        p = self.kinet("run", "true")
+        self.assertIn(f"kinet continue --id {data['workflow']['id']}", p.stdout)
 
     def test_history_screen(self):
-        self.sfl("run", "true")
-        p = self.sfl("history")
+        self.kinet("run", "true")
+        p = self.kinet("history")
         lines = p.stdout.splitlines()
         self.assertEqual(lines[0].split(), ["ID", "STATE", "STEPS", "DIR", "UPDATED"])
         self.assertIn("finished", lines[1])
@@ -233,7 +233,7 @@ class GoldenTests(TempHomeCase):
     def write_state(self, app):
         os.makedirs(os.path.join(self.home, "workflows"))
         data = {
-            "superfluid": 1, "id": "20241210-1432-k7q2", "state": "failed",
+            "kinet": 1, "id": "20241210-1432-k7q2", "state": "failed",
             "created_at": "2024-12-10T14:32:05Z", "updated_at": "2024-12-10T14:33:41Z",
             "cwd": app, "shell": "/bin/sh", "source": "npm install && npm run build && npm test",
             "env": {}, "env_unsaved": [], "context": {}, "runner": {"pid": None, "detached": False},
@@ -254,10 +254,10 @@ class GoldenTests(TempHomeCase):
         os.makedirs(app)
         self.write_state(app)
         env = dict(self.env, HOME=self.tmp)
-        p = self.sfl("status", cwd=app, env=env)
+        p = self.kinet("status", cwd=app, env=env)
         self.assertEqual(p.returncode, 0, p.stderr)
         path = os.path.join(GOLDEN, "status_failed.txt")
-        if os.environ.get("SFL_UPDATE_GOLDEN"):
+        if os.environ.get("KINET_UPDATE_GOLDEN"):
             os.makedirs(GOLDEN, exist_ok=True)
             with open(path, "w") as f:
                 f.write(p.stdout)
@@ -268,7 +268,7 @@ class GoldenTests(TempHomeCase):
 class UnitTests(unittest.TestCase):
     def test_confirm_refuses_without_terminal(self):
         args = type("A", (), {"json": True, "yes": False})()
-        with self.assertRaises(SflError) as cm:
+        with self.assertRaises(KinetError) as cm:
             cli.confirm(args, "Retry anyway?")
         self.assertEqual(cm.exception.exit_code, 4)
         args.yes = True

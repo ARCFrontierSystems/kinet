@@ -1,4 +1,4 @@
-"""Shared helpers: every test gets its own temporary SUPERFLUID_HOME."""
+"""Shared helpers: every test gets its own temporary KINET_HOME."""
 
 import glob
 import json
@@ -17,18 +17,18 @@ if SRC not in sys.path:
 
 
 class TempHomeCase(unittest.TestCase):
-    """Sets SUPERFLUID_HOME (in this process too) and a scratch work folder."""
+    """Sets KINET_HOME (in this process too) and a scratch work folder."""
 
     def setUp(self):
-        self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="sfl-test-"))
+        self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="kinet-test-"))
         self.home = os.path.join(self.tmp, "state")
         self.work = os.path.join(self.tmp, "work")
         os.makedirs(self.work)
-        self._old_home = os.environ.get("SUPERFLUID_HOME")
-        os.environ["SUPERFLUID_HOME"] = self.home
+        self._old_home = os.environ.get("KINET_HOME")
+        os.environ["KINET_HOME"] = self.home
         self.env = dict(os.environ)
         self.env.update({
-            "SUPERFLUID_HOME": self.home,
+            "KINET_HOME": self.home,
             "NO_COLOR": "1",
             "PYTHONIOENCODING": "utf-8",
             "PYTHONPATH": SRC,
@@ -50,17 +50,17 @@ class TempHomeCase(unittest.TestCase):
             except OSError:
                 pass
         if self._old_home is None:
-            os.environ.pop("SUPERFLUID_HOME", None)
+            os.environ.pop("KINET_HOME", None)
         else:
-            os.environ["SUPERFLUID_HOME"] = self._old_home
+            os.environ["KINET_HOME"] = self._old_home
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     # Running the CLI ----------------------------------------------------
 
     def argv(self, *args):
-        return [sys.executable, "-m", "superfluid_cli", *args]
+        return [sys.executable, "-m", "kinet_cli", *args]
 
-    def sfl(self, *args, cwd=None, timeout=60, env=None, input=None):
+    def kinet(self, *args, cwd=None, timeout=60, env=None, input=None):
         return subprocess.run(
             self.argv(*args),
             cwd=cwd or self.work,
@@ -73,8 +73,8 @@ class TempHomeCase(unittest.TestCase):
             text=True,
         )
 
-    def sfl_json(self, *args, **kw):
-        proc = self.sfl(*args, "--json", **kw)
+    def kinet_json(self, *args, **kw):
+        proc = self.kinet(*args, "--json", **kw)
         try:
             data = json.loads(proc.stdout)
         except ValueError:
@@ -139,7 +139,7 @@ class TempHomeCase(unittest.TestCase):
     # Driving the CLI through a pseudo-terminal ------------------------------
 
     def run_pty(self, *args, script=(), cwd=None, env=None, timeout=20, argv=None):
-        """Run sfl on a pty. `script` is a list of (wait_for, send) byte pairs:
+        """Run kinet on a pty. `script` is a list of (wait_for, send) byte pairs:
         when `wait_for` appears in the output, `send` is typed. Returns
         (exit_code, output text with escape codes removed)."""
         import pty

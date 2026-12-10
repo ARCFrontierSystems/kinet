@@ -5,13 +5,13 @@ import unittest
 
 from helpers import TempHomeCase  # noqa: E402  (sets up sys.path)
 
-from superfluid_cli import state
-from superfluid_cli.state import SflError, Workflow, WorkflowLock
+from kinet_cli import state
+from kinet_cli.state import KinetError, Workflow, WorkflowLock
 
 
 class StateHomeTests(unittest.TestCase):
     def setUp(self):
-        self.saved = {k: os.environ.get(k) for k in ("SUPERFLUID_HOME", "XDG_STATE_HOME")}
+        self.saved = {k: os.environ.get(k) for k in ("KINET_HOME", "XDG_STATE_HOME")}
 
     def tearDown(self):
         for k, v in self.saved.items():
@@ -21,13 +21,13 @@ class StateHomeTests(unittest.TestCase):
                 os.environ[k] = v
 
     def test_resolution_order(self):
-        os.environ["SUPERFLUID_HOME"] = "/tmp/a"
+        os.environ["KINET_HOME"] = "/tmp/a"
         os.environ["XDG_STATE_HOME"] = "/tmp/x"
         self.assertEqual(state.state_home(), "/tmp/a")
-        del os.environ["SUPERFLUID_HOME"]
-        self.assertEqual(state.state_home(), "/tmp/x/superfluid")
+        del os.environ["KINET_HOME"]
+        self.assertEqual(state.state_home(), "/tmp/x/kinet")
         del os.environ["XDG_STATE_HOME"]
-        self.assertEqual(state.state_home(), os.path.expanduser("~/.local/state/superfluid"))
+        self.assertEqual(state.state_home(), os.path.expanduser("~/.local/state/kinet"))
 
 
 class StateTests(TempHomeCase):
@@ -57,7 +57,7 @@ class StateTests(TempHomeCase):
     def test_schema_key_written(self):
         wf = self.make()
         with open(state.workflow_path(wf.id)) as f:
-            self.assertEqual(json.load(f)["superfluid"], 1)
+            self.assertEqual(json.load(f)["kinet"], 1)
 
     def test_permissions(self):
         wf = self.make()
@@ -92,7 +92,7 @@ class StateTests(TempHomeCase):
         wf = self.make()
         with open(state.workflow_path(wf.id), "w") as f:
             f.write("{not json")
-        with self.assertRaises(SflError) as cm:
+        with self.assertRaises(KinetError) as cm:
             state.load(wf.id)
         self.assertEqual(cm.exception.code, "state_damaged")
 
@@ -111,15 +111,15 @@ class StateTests(TempHomeCase):
         path = state.workflow_path(wf.id)
         with open(path) as f:
             data = json.load(f)
-        data["superfluid"] = 99
+        data["kinet"] = 99
         with open(path, "w") as f:
             json.dump(data, f)
-        with self.assertRaises(SflError) as cm:
+        with self.assertRaises(KinetError) as cm:
             state.load(wf.id)
         self.assertEqual(cm.exception.code, "unsupported_state_version")
 
     def test_missing_workflow(self):
-        with self.assertRaises(SflError) as cm:
+        with self.assertRaises(KinetError) as cm:
             state.load("20200101-0000-zzzz")
         self.assertEqual(cm.exception.exit_code, 3)
 

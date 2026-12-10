@@ -1,6 +1,6 @@
 import unittest
 
-from superfluid_cli.parser import ParseError, builtin, is_secret_name, redact_secret_exports, split_steps
+from kinet_cli.parser import ParseError, builtin, is_secret_name, redact_secret_exports, split_steps
 
 
 class SplitTests(unittest.TestCase):

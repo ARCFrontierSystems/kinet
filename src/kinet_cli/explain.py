@@ -1,4 +1,4 @@
-"""`sfl explain`: a compact failure summary for people (mockup 15) and agents."""
+"""`kinet explain`: a compact failure summary for people (mockup 15) and agents."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import subprocess
 from typing import Any, Dict, List, Optional
 
 from . import context, render
-from .state import SflError, Step, Workflow
+from .state import KinetError, Step, Workflow
 
 ERROR_LINES = 5
 
@@ -30,8 +30,8 @@ def pick_step(wf: Workflow, n: Optional[int]) -> Step:
     step = wf.problem_step()
     if step is None:
         what = "finished" if wf.state == "finished" else "has no failed step"
-        raise SflError("nothing_to_explain", f"Workflow {wf.id} {what}; there is no failure to explain.", 2,
-                       "See every step with: sfl status")
+        raise KinetError("nothing_to_explain", f"Workflow {wf.id} {what}; there is no failure to explain.", 2,
+                       "See every step with: kinet status")
     return step
 
 
@@ -108,6 +108,6 @@ def lines(style: "render.Style", wf: Workflow, f: Dict[str, Any]) -> List[str]:
     out.append(f"Done: {_step_list(f['done_steps'], style.dash)}   "
                f"Still to run: {_step_list(f['remaining_steps'], style.dash)}")
     if f["log"]:
-        out.append(style.gray(f"Full output: sfl log {f['failed_step']}"))
-    out += ["", "For an AI assistant: sfl explain --json"]
+        out.append(style.gray(f"Full output: kinet log {f['failed_step']}"))
+    out += ["", "For an AI assistant: kinet explain --json"]
     return out

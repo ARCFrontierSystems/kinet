@@ -1,6 +1,6 @@
 """Command line: argument parsing and command dispatch.
 
-Both `sfl` and `superfluid` call `main`. Modules are imported inside
+The `kinet` command calls `main`. Modules are imported inside
 functions so that `main` can refuse Windows cleanly before anything that
 needs a POSIX system is loaded.
 """
@@ -20,49 +20,49 @@ from . import __version__
 # Help screens, typo correction and shell completions all read this list.
 COMMANDS = [
     ("run", ["start"], "run", "Start a workflow: run steps in order, saving progress after each",
-     ["sfl run 'npm install && npm run build && npm test'",
-      "sfl run -s 'npm ci' -s 'npm test' -o 'npm publish'",
-      "sfl run -f steps.txt          (one step per line)",
-      "sfl run @release              (a list saved with sfl save)",
-      "sfl run --detach 'make data && make train'"]),
+     ["kinet run 'npm install && npm run build && npm test'",
+      "kinet run -s 'npm ci' -s 'npm test' -o 'npm publish'",
+      "kinet run -f steps.txt          (one step per line)",
+      "kinet run @release              (a list saved with kinet save)",
+      "kinet run --detach 'make data && make train'"]),
     ("continue", ["resume", "go"], "run", "Pick up from the first step that is not done",
-     ["sfl continue", "sfl continue --id 20261210-1432-k7q2"]),
+     ["kinet continue", "kinet continue --id 20261210-1432-k7q2"]),
     ("status", ["st"], "run", "Show every step: state, time, failure, what to do next",
-     ["sfl status", "sfl status --json"]),
+     ["kinet status", "kinet status --json"]),
     ("explain", ["why"], "run", "A short summary of what failed, for you or an AI assistant",
-     ["sfl why", "sfl explain 2", "sfl explain --json"]),
-    ("log", [], "run", "Print a step's saved output", ["sfl log", "sfl log 2"]),
+     ["kinet why", "kinet explain 2", "kinet explain --json"]),
+    ("log", [], "run", "Print a step's saved output", ["kinet log", "kinet log 2"]),
     ("pause", ["stop"], "run", "Stop a running workflow after its current step (from any terminal)",
-     ["sfl pause"]),
+     ["kinet pause"]),
     ("replace", ["fix", "edit"], "repair", "Change a step's command, then continue",
-     ["sfl fix", "sfl replace 2 'npm run build:prod'"]),
+     ["kinet fix", "kinet replace 2 'npm run build:prod'"]),
     ("insert", ["add"], "repair", "Add a step, then continue",
-     ["sfl insert --before 2 'npm ci'", "sfl insert --after 3 'npm run lint'"]),
-    ("skip", [], "repair", "Skip a step, then continue", ["sfl skip", "sfl skip 3 --no-run"]),
+     ["kinet insert --before 2 'npm ci'", "kinet insert --after 3 'npm run lint'"]),
+    ("skip", [], "repair", "Skip a step, then continue", ["kinet skip", "kinet skip 3 --no-run"]),
     ("retry", ["again"], "repair", "Run the failed step again, then continue",
-     ["sfl retry", "sfl retry --times 3 --delay 10s"]),
+     ["kinet retry", "kinet retry --times 3 --delay 10s"]),
     ("rerun", ["invalidate"], "repair", "Mark step N and later steps to run again",
-     ["sfl rerun 1", "sfl rerun 4 --force-once"]),
-    ("undo", [], "repair", "Reverse the last replace, insert, skip or rerun", ["sfl undo"]),
+     ["kinet rerun 1", "kinet rerun 4 --force-once"]),
+    ("undo", [], "repair", "Reverse the last replace, insert, skip or rerun", ["kinet undo"]),
     ("export", [], "reuse", "Write the repaired steps as a shell script or Markdown",
-     ["sfl export --sh > setup.sh", "sfl export --md"]),
-    ("save", [], "reuse", "Save the repaired step list under a name", ["sfl save release", "sfl run @release"]),
+     ["kinet export --sh > setup.sh", "kinet export --md"]),
+    ("save", [], "reuse", "Save the repaired step list under a name", ["kinet save release", "kinet run @release"]),
     ("last", [], "reuse", "Turn the last command in your shell history into a workflow (asks first)",
-     ["sfl last", "sfl last --dry-run"]),
+     ["kinet last", "kinet last --dry-run"]),
     ("history", ["ls"], "manage", "Recent workflows; --stats adds time not rerun",
-     ["sfl history", "sfl history --stats"]),
-    ("abandon", [], "manage", "Close the workflow without running more", ["sfl abandon"]),
+     ["kinet history", "kinet history --stats"]),
+    ("abandon", [], "manage", "Close the workflow without running more", ["kinet abandon"]),
     ("clean", [], "manage", "Delete old finished and abandoned workflows",
-     ["sfl clean", "sfl clean --older-than 7d --dry-run"]),
-    ("doctor", [], "manage", "Check the installation", ["sfl doctor"]),
+     ["kinet clean", "kinet clean --older-than 7d --dry-run"]),
+    ("doctor", [], "manage", "Check the installation", ["kinet doctor"]),
     ("prompt", [], "shell", "Short status for your shell prompt, e.g. ✗ 2/3",
-     ["sfl prompt", "PS1='$(sfl prompt) '\"$PS1\"      (bash; zsh: setopt prompt_subst)"]),
+     ["kinet prompt", "PS1='$(kinet prompt) '\"$PS1\"      (bash; zsh: setopt prompt_subst)"]),
     ("completions", [], "shell", "Print a tab-completion script for bash, zsh or fish",
-     ["eval \"$(sfl completions zsh)\"       (add to ~/.zshrc)",
-      "eval \"$(sfl completions bash)\"      (add to ~/.bashrc)",
-      "sfl completions fish > ~/.config/fish/completions/sfl.fish"]),
-    ("mcp", [], "shell", "Start the MCP server for AI agents (JSON-RPC on stdin/stdout)", ["sfl mcp"]),
-    ("help", [], "shell", "Examples-first help", ["sfl help", "sfl help all", "sfl help fix"]),
+     ["eval \"$(kinet completions zsh)\"       (add to ~/.zshrc)",
+      "eval \"$(kinet completions bash)\"      (add to ~/.bashrc)",
+      "kinet completions fish > ~/.config/fish/completions/kinet.fish"]),
+    ("mcp", [], "shell", "Start the MCP server for AI agents (JSON-RPC on stdin/stdout)", ["kinet mcp"]),
+    ("help", [], "shell", "Examples-first help", ["kinet help", "kinet help all", "kinet help fix"]),
 ]
 GROUPS = [("run", "Run and check"), ("repair", "Repair"), ("reuse", "Reuse"), ("manage", "Manage"),
           ("shell", "Shell and agents")]
@@ -92,19 +92,19 @@ def confirm(args: argparse.Namespace, question: str, lines: Optional[List[str]] 
     `--yes` accepts. In --json mode or without a terminal we never prompt.
     """
     from . import menu, render
-    from .state import SflError
+    from .state import KinetError
 
     if getattr(args, "yes", False):
         return True
     if not menu.interactive(getattr(args, "json", False)):
-        argv = yes_argv or ["sfl"] + [a for a in getattr(args, "raw_argv", []) if a != "--json"] + ["--yes"]
+        argv = yes_argv or ["kinet"] + [a for a in getattr(args, "raw_argv", []) if a != "--json"] + ["--yes"]
         how = " ".join(argv) if yes_argv else "add --yes"
         screen = list(lines or []) + [
             f"  {question}",
             f"  Not asking, because this is not an interactive terminal. To go ahead anyway: {how}",
         ]
         argv = argv + ["--json"]
-        raise SflError(code, f"{question} Confirmation is required; add --yes to accept.", 4,
+        raise KinetError(code, f"{question} Confirmation is required; add --yes to accept.", 4,
                        "Add --yes to accept.", warnings=warnings,
                        next=[{"action": "confirm", "argv": argv}], lines=screen)
     if lines:
@@ -113,9 +113,9 @@ def confirm(args: argparse.Namespace, question: str, lines: Optional[List[str]] 
 
 
 def _cancelled():
-    from .state import SflError
+    from .state import KinetError
 
-    return SflError("cancelled", "Cancelled. Nothing was changed.", 1)
+    return KinetError("cancelled", "Cancelled. Nothing was changed.", 1)
 
 
 # ---------------------------------------------------------------------------
@@ -123,20 +123,20 @@ def _cancelled():
 
 
 class _Parser(argparse.ArgumentParser):
-    sfl_name: Optional[str] = None  # set on command parsers
+    kinet_name: Optional[str] = None  # set on command parsers
 
     def error(self, message):  # never print usage and exit; let main decide
-        from .state import SflError
+        from .state import KinetError
 
-        hint = f"See: sfl help {self.sfl_name}" if self.sfl_name else "See: sfl help"
-        raise SflError("usage_error", message[0].upper() + message[1:] + ".", 2, hint)
+        hint = f"See: kinet help {self.kinet_name}" if self.kinet_name else "See: kinet help"
+        raise KinetError("usage_error", message[0].upper() + message[1:] + ".", 2, hint)
 
     def print_help(self, file=None):
         from . import render
 
         style = _styles()[0]
-        if self.sfl_name:
-            lines = render.command_help(style, command_info(self.sfl_name), self.format_help())
+        if self.kinet_name:
+            lines = render.command_help(style, command_info(self.kinet_name), self.format_help())
         else:
             lines = render.main_help(style)
         render.emit(lines, file)
@@ -181,17 +181,17 @@ def _repair_flags(p: argparse.ArgumentParser, no_run: bool = True) -> None:
 
 def build_parser() -> argparse.ArgumentParser:
     shared = _shared()
-    p = _Parser(prog="sfl", parents=[shared], add_help=True)
-    p.add_argument("--version", action="version", version=f"superfluid {__version__}")
+    p = _Parser(prog="kinet", parents=[shared], add_help=True)
+    p.add_argument("--version", action="version", version=f"kinet {__version__}")
     sub = p.add_subparsers(dest="verb", metavar="<command>", parser_class=_Parser)
-    p.sfl_commands = {}  # type: ignore[attr-defined]
+    p.kinet_commands = {}  # type: ignore[attr-defined]
 
     def add(name, func):
         _, aliases, _, summary, _ = command_info(name)
-        sp = sub.add_parser(name, aliases=aliases, parents=[shared], help=summary, prog=f"sfl {name}")
-        sp.sfl_name = name
+        sp = sub.add_parser(name, aliases=aliases, parents=[shared], help=summary, prog=f"kinet {name}")
+        sp.kinet_name = name
         sp.set_defaults(func=func, canonical=name)
-        p.sfl_commands[name] = sp  # type: ignore[attr-defined]
+        p.kinet_commands[name] = sp  # type: ignore[attr-defined]
         return sp
 
     run = add("run", cmd_run)
@@ -295,13 +295,13 @@ _DURATION_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*(s|m|h|d)?\s*$", re.IGNORECASE
 
 def parse_duration(text: str) -> float:
     """'30s', '10m', '1h', '30d' or plain seconds. 'off' or 'none' mean 0."""
-    from .state import SflError
+    from .state import KinetError
 
     if (text or "").strip().lower() in ("off", "none", "no"):
         return 0.0
     m = _DURATION_RE.match(text or "")
     if not m:
-        raise SflError("usage_error", f"Can't read the duration {text!r}.", 2, "Use for example 30s, 10m or 1h.")
+        raise KinetError("usage_error", f"Can't read the duration {text!r}.", 2, "Use for example 30s, 10m or 1h.")
     return float(m.group(1)) * {"s": 1, "m": 60, "h": 3600, "d": 86400}[(m.group(2) or "s").lower()]
 
 
@@ -319,12 +319,12 @@ def _no_workflow_error(cwd: str):
     from .context import same_dir, short_path
     from .render import when_relative
 
-    hint = "Start one:  sfl run 'npm install && npm test'\nPast runs:  sfl history"
+    hint = "Start one:  kinet run 'npm install && npm test'\nPast runs:  kinet history"
     last = next((w for w in state.load_all() if same_dir(w.cwd, cwd)), None)
     if last is not None:
         hint = (f"The last one here, {last.id}, {last.state} ({when_relative(last.updated_at)}).\n"
-                f"See it:     sfl status --id {last.id}\n") + hint
-    return state.SflError("no_workflow", f"No workflow waiting in {short_path(cwd)}.", 3, hint)
+                f"See it:     kinet status --id {last.id}\n") + hint
+    return state.KinetError("no_workflow", f"No workflow waiting in {short_path(cwd)}.", 3, hint)
 
 
 def _resolve(args):
@@ -334,7 +334,7 @@ def _resolve(args):
     wf_id = getattr(args, "id", None)
     if wf_id:
         if not os.path.exists(state.workflow_path(wf_id)):
-            raise state.SflError("no_workflow", f"No workflow with id {wf_id}.", 3, "See past runs with: sfl history")
+            raise state.KinetError("no_workflow", f"No workflow with id {wf_id}.", 3, "See past runs with: kinet history")
         return wf_id, True
     current = state.find_current(os.getcwd())
     if current is None:
@@ -393,11 +393,11 @@ def _execute(args, command: str, wf, header_lines: List[str], explicit: bool, re
         # Steps this resume will run that already ran once and look risky.
         to_run = [s for s in wf.steps if s.status not in ("done", "skipped")
                   and not (s.once and s.started_once and not s.force_once)]
-        yes_argv = ["sfl", "continue"] + (["--id", wf.id] if hint else []) + ["--yes"]
+        yes_argv = ["kinet", "continue"] + (["--id", wf.id] if hint else []) + ["--yes"]
         _confirm_side_effects(
             args, to_run, "Run it again", yes_argv=yes_argv,
-            declined=state.SflError("cancelled", "Stopped before running anything.", 1,
-                                    f"Next: sfl continue{hint}"),
+            declined=state.KinetError("cancelled", "Stopped before running anything.", 1,
+                                    f"Next: kinet continue{hint}"),
         )
         state.save(wf)  # keep the approval if the run is interrupted before the step
     pre_warnings: List[Dict[str, Any]] = []
@@ -407,7 +407,7 @@ def _execute(args, command: str, wf, header_lines: List[str], explicit: bool, re
             "code": "stale_context",
             "message": (f"{'The git commit' if head_changed else 'Files'} changed since "
                         f"{render.steps_phrase(stale)} finished. They will not rerun; "
-                        f"if that is wrong use: sfl rerun {stale[0]}"),
+                        f"if that is wrong use: kinet rerun {stale[0]}"),
             "steps": stale,
         })
     _apply_limits(args, wf)
@@ -427,7 +427,7 @@ def _execute(args, command: str, wf, header_lines: List[str], explicit: bool, re
                 try:
                     time.sleep(3)
                 except KeyboardInterrupt:
-                    render.emit(["", "Stopped before running anything.", f"Next: sfl continue{hint}"])
+                    render.emit(["", "Stopped before running anything.", f"Next: kinet continue{hint}"])
                     return 130
             render.emit([""])
     engine.ui = ui
@@ -457,8 +457,8 @@ def _once_refusal(wf, step, explicit: bool):
     hint = _id_hint(wf, explicit)
     err_style = _styles()[1]
     message = f"Step {step.n} is run-once and has already started, so it will not run again."
-    return state.SflError(
-        "run_once_refused", message, 7, f"To override: sfl rerun {step.n} --force-once{hint}",
+    return state.KinetError(
+        "run_once_refused", message, 7, f"To override: kinet rerun {step.n} --force-once{hint}",
         warnings=[{"code": "run_once_refused", "message": message, "step": step.n}],
         next=jsonout.next_actions(wf, bool(hint), refused_step=step.n),
         lines=render.once_refused(err_style, step, hint),
@@ -507,7 +507,7 @@ def _repair(args, command: str, edit: Callable, auto_continue: bool = True) -> i
     try:
         wf = state.load(wf_id, holding_lock=True)
         if wf.state == "abandoned":
-            raise state.SflError("abandoned", f"Workflow {wf.id} was abandoned; it can't be changed.", 3)
+            raise state.KinetError("abandoned", f"Workflow {wf.id} was abandoned; it can't be changed.", 3)
         result = edit(wf, explicit)
         if result is None:
             return 0
@@ -526,7 +526,7 @@ def _repair(args, command: str, edit: Callable, auto_continue: bool = True) -> i
             if json_mode:
                 jsonout.emit(jsonout.envelope(command, True, wf, bool(hint), edit=entry))
             else:
-                render.emit(lines + ["", f"Next: sfl continue{hint}"])
+                render.emit(lines + ["", f"Next: kinet continue{hint}"])
             return 0
         state.save(wf)
         return _execute(args, command, wf, lines + [""], explicit, resume=True, **result.get("run", {}))
@@ -539,16 +539,16 @@ def _repair(args, command: str, edit: Callable, auto_continue: bool = True) -> i
 
 
 def _read_steps_file(path: str) -> List[str]:
-    from .state import SflError
+    from .state import KinetError
 
     try:
         with open(path, encoding="utf-8") as f:
             lines = f.read().splitlines()
     except OSError as e:
-        raise SflError("usage_error", f"Can't read {path}: {e.strerror}.", 2)
+        raise KinetError("usage_error", f"Can't read {path}: {e.strerror}.", 2)
     steps = [line.strip() for line in lines if line.strip() and not line.strip().startswith("#")]
     if not steps:
-        raise SflError("usage_error", f"{path} has no steps (blank lines and # comments are ignored).", 2)
+        raise KinetError("usage_error", f"{path} has no steps (blank lines and # comments are ignored).", 2)
     return steps
 
 
@@ -557,8 +557,8 @@ def cmd_run(args) -> int:
 
     given = [bool(args.text), bool(args.steps), bool(args.file)]
     if sum(given) > 1:
-        raise state.SflError("usage_error", "Give the steps one way: a quoted string, -s/-o, or -f FILE.", 2,
-                             "Example: sfl run -s 'npm install' -s 'npm test'")
+        raise state.KinetError("usage_error", "Give the steps one way: a quoted string, -s/-o, or -f FILE.", 2,
+                             "Example: kinet run -s 'npm install' -s 'npm test'")
     once: List[bool] = []
     source: Optional[str] = None
     if args.text and len(args.text) == 1 and args.text[0].startswith("@"):
@@ -573,13 +573,13 @@ def cmd_run(args) -> int:
         commands = [c.strip() for c, _ in args.steps]
         once = [o for _, o in args.steps]
         if any(not c for c in commands):
-            raise state.SflError("usage_error", "A step given with -s or -o is empty.", 2)
+            raise state.KinetError("usage_error", "A step given with -s or -o is empty.", 2)
     elif args.file:
         commands = _read_steps_file(args.file)
         source = f"-f {args.file}"
     else:
-        raise state.SflError("usage_error", "Nothing to run.", 2,
-                             "Example: sfl run 'npm install && npm test'")
+        raise state.KinetError("usage_error", "Nothing to run.", 2,
+                             "Example: kinet run 'npm install && npm test'")
     return _start_workflow(args, commands, once or [False] * len(commands), source)
 
 
@@ -593,7 +593,7 @@ def _start_workflow(args, commands: List[str], once: List[bool], source: Optiona
         if json_mode:
             steps = [{"n": i, "cmd": c, "builtin": bool(parser.builtin(c)), "once": o}
                      for i, (c, o) in enumerate(zip(commands, once), 1)]
-            jsonout.emit({"superfluid": jsonout.SCHEMA, "ok": True, "command": "run", "dry_run": True,
+            jsonout.emit({"kinet": jsonout.SCHEMA, "ok": True, "command": "run", "dry_run": True,
                           "cwd": cwd, "steps": steps, "warnings": [], "next": []})
         else:
             render.emit(render.dry_run(out_style, commands, cwd, once))
@@ -611,7 +611,7 @@ def _start_workflow(args, commands: List[str], once: List[bool], source: Optiona
         if previous is not None:
             header = [out_style.gray(
                 f"(Workflow {previous.id} was still waiting here; it stays in history. "
-                f"Return to it with: sfl continue --id {previous.id})"
+                f"Return to it with: kinet continue --id {previous.id})"
             )] + header
         return _execute(args, "run", wf, header, explicit=False)
     finally:
@@ -627,14 +627,14 @@ def cmd_continue(args) -> int:
         wf = state.load(wf_id, holding_lock=True)
         out_style, _ = _styles()
         if wf.state == "abandoned":
-            raise state.SflError("abandoned", f"Workflow {wf.id} was abandoned; it will not run again.", 3,
-                                 "Start a new one with: sfl run '...'")
+            raise state.KinetError("abandoned", f"Workflow {wf.id} was abandoned; it will not run again.", 3,
+                                 "Start a new one with: kinet run '...'")
         if wf.state == "finished":
             if _json(args):
                 jsonout.emit(jsonout.envelope("continue", True, wf, exit_code=0, time_saved_s=0.0))
             else:
                 render.emit([f"Workflow {wf.id} already finished. Nothing to continue.", "",
-                             "Next: sfl run '...'   (start a new workflow)"])
+                             "Next: kinet run '...'   (start a new workflow)"])
             return 0
         header = render.warnings_lines(out_style, wf.warnings) + render.continue_header(out_style, wf)
         return _execute(args, "continue", wf, header, explicit, resume=True)
@@ -646,7 +646,7 @@ def cmd_retry(args) -> int:
     from . import state
 
     if args.times < 1:
-        raise state.SflError("usage_error", "--times must be 1 or more.", 2)
+        raise state.KinetError("usage_error", "--times must be 1 or more.", 2)
     delay = parse_duration(args.delay) if args.delay else 0.0
 
     def edit(wf, explicit):
@@ -655,8 +655,8 @@ def cmd_retry(args) -> int:
         else:
             step = wf.problem_step()
             if step is None:
-                raise state.SflError("nothing_to_retry", "No step has failed, so there is nothing to retry.", 2,
-                                     "To resume: sfl continue")
+                raise state.KinetError("nothing_to_retry", "No step has failed, so there is nothing to retry.", 2,
+                                     "To resume: kinet continue")
         if step.once and step.started_once and not step.force_once:
             raise _once_refusal(wf, step, explicit)
         _confirm_side_effects(args, [step], "Retry")
@@ -697,7 +697,7 @@ def cmd_replace(args) -> int:
         cmd = new_cmd
         if cmd is None:
             if not menu.interactive(_json(args)):
-                raise state.SflError("usage_error", f"Give the new command: sfl replace {step.n} '<cmd>'", 2)
+                raise state.KinetError("usage_error", f"Give the new command: kinet replace {step.n} '<cmd>'", 2)
             print(f"Edit step {step.n} (Enter to save and continue, Ctrl+C to cancel):", flush=True)
             try:
                 cmd = menu.edit_line("> ", step.cmd)
@@ -707,15 +707,15 @@ def cmd_replace(args) -> int:
                 raise _cancelled()
             cmd = cmd.strip()
         if not cmd:
-            raise state.SflError("usage_error", "The new command is empty.", 2,
-                                 f"To skip the step instead: sfl skip {step.n}")
+            raise state.KinetError("usage_error", "The new command is empty.", 2,
+                                 f"To skip the step instead: kinet skip {step.n}")
         if cmd == step.cmd:
             from . import jsonout
 
             if _json(args):
                 jsonout.emit(jsonout.envelope("replace", True, wf, unchanged=True))
             else:
-                render.emit([f"Step {step.n} is unchanged.", "", f"Next: sfl retry {step.n}"
+                render.emit([f"Step {step.n} is unchanged.", "", f"Next: kinet retry {step.n}"
                              + _styles()[0].gray("   (to run it again as it is)")])
             return None
         entry = state.edit_replace(wf, step.n, cmd)
@@ -729,8 +729,8 @@ def cmd_insert(args) -> int:
 
     cmd = " ".join(args.words).strip()
     if not cmd:
-        raise state.SflError("usage_error", "Give the command to insert.", 2,
-                             "Example: sfl insert --before 2 'npm ci'")
+        raise state.KinetError("usage_error", "Give the command to insert.", 2,
+                             "Example: kinet insert --before 2 'npm ci'")
 
     def edit(wf, explicit):
         if args.before is not None:
@@ -801,7 +801,7 @@ def _run_detached(args, wf, lock) -> int:
             lock.release()
 
     if not detach.start(wf.id, lock, background):
-        raise state.SflError("detach_failed", "The background runner did not start.", 1,
+        raise state.KinetError("detach_failed", "The background runner did not start.", 1,
                              f"Its log: {os.path.join(state.logs_dir(wf.id), 'runner.log')}")
     if _json(args):
         jsonout.emit(jsonout.envelope("run", True, state.load(wf.id), detached=True))
@@ -821,7 +821,7 @@ def _pick_log_step(wf, n: Optional[int]):
                 return s
     logged = [s for s in wf.steps if s.log]
     if not logged:
-        raise state.SflError("no_log", "No step of this workflow has saved output yet.", 1)
+        raise state.KinetError("no_log", "No step of this workflow has saved output yet.", 1)
     return max(logged, key=lambda s: s.finished_at or s.started_at or "")
 
 
@@ -832,12 +832,12 @@ def cmd_log(args) -> int:
     wf = state.load(wf_id)
     step = _pick_log_step(wf, args.step)
     if not step.log or not os.path.exists(step.log):
-        raise state.SflError("no_log", f"Step {step.n} has no saved output yet.", 1,
+        raise state.KinetError("no_log", f"Step {step.n} has no saved output yet.", 1,
                              "Built-in cd/export steps and steps that have not run have none.")
     with open(step.log, "rb") as f:
         data = f.read()
     if _json(args):
-        jsonout.emit({"superfluid": jsonout.SCHEMA, "ok": True, "command": "log", "step": step.n,
+        jsonout.emit({"kinet": jsonout.SCHEMA, "ok": True, "command": "log", "step": step.n,
                       "path": step.log, "text": "\n".join(runner.clean_text(data)), "warnings": [], "next": []})
     else:
         sys.stdout.flush()
@@ -863,10 +863,10 @@ def cmd_pause(args) -> int:
     if running:
         now = f" (step {current.n}, {render.one_line(current.cmd)})" if current else ""
         render.emit([f"Asked workflow {wf.id} to pause after the step it is running{now}.", "",
-                     f"Next: sfl status{hint}" + _styles()[0].gray("   (to see when it has stopped)")])
+                     f"Next: kinet status{hint}" + _styles()[0].gray("   (to see when it has stopped)")])
     else:
         render.emit([f"Workflow {wf.id} isn't running, so there is nothing to pause.", "",
-                     f"Next: sfl continue{hint}" if not wf.closed else "Next: sfl history"])
+                     f"Next: kinet continue{hint}" if not wf.closed else "Next: kinet history"])
     return 0
 
 
@@ -877,7 +877,7 @@ def cmd_abandon(args) -> int:
     try:
         lock = state.WorkflowLock(wf_id).acquire()
     except state.LockedError as e:
-        e.hint = "Pause it first with: sfl pause"
+        e.hint = "Pause it first with: kinet pause"
         raise
     try:
         wf = state.load(wf_id, holding_lock=True)
@@ -889,7 +889,7 @@ def cmd_abandon(args) -> int:
         jsonout.emit(jsonout.envelope("abandon", True, wf))
     else:
         render.emit([f"Workflow {wf.id} abandoned. It stays in history but will not run again.", "",
-                     "Next: sfl run '...'" + _styles()[0].gray("   (start a new one)")])
+                     "Next: kinet run '...'" + _styles()[0].gray("   (start a new one)")])
     return 0
 
 
@@ -920,20 +920,20 @@ def cmd_clean(args) -> int:
         for path in orphans:
             shutil.rmtree(path, ignore_errors=True)
     if _json(args):
-        jsonout.emit({"superfluid": jsonout.SCHEMA, "ok": True, "command": "clean", "dry_run": args.dry_run,
+        jsonout.emit({"kinet": jsonout.SCHEMA, "ok": True, "command": "clean", "dry_run": args.dry_run,
                       "removed": [w.id for w in old], "orphan_logs": orphans, "warnings": [], "next": []})
         return 0
     style = _styles()[0]
     if not old and not orphans:
         render.emit([f"Nothing to clean: no finished or abandoned workflows older than {args.older_than}.", "",
-                     "Next: sfl history"])
+                     "Next: kinet history"])
         return 0
     verb = "Would delete" if args.dry_run else "Deleted"
     lines = [f"{verb} {len(old)} workflow{'s' if len(old) != 1 else ''} finished or abandoned more than "
              f"{args.older_than} ago" + (f", and {len(orphans)} leftover log folder{'s' if len(orphans) != 1 else ''}"
                                          if orphans else "") + "."]
     lines += [style.gray(f"  {w.id}  {w.state}  {render.short_path(w.cwd)}") for w in old]
-    lines += ["", "Next: the same command without --dry-run" if args.dry_run else "Next: sfl history"]
+    lines += ["", "Next: the same command without --dry-run" if args.dry_run else "Next: kinet history"]
     render.emit(lines)
     return 0
 
@@ -998,7 +998,7 @@ def cmd_doctor(args) -> int:
             before = None
         try:
             wf = state.load(wf_id)  # repairs runners that died (stale locks)
-        except state.SflError:
+        except state.KinetError:
             damaged.append(wf_id)
             continue
         if before in ("running", "detached") and wf.state == "interrupted":
@@ -1013,18 +1013,18 @@ def cmd_doctor(args) -> int:
     else:
         check("ok", "stale_locks", f"none ({len(running)} running now)")
 
-    for cmd in ("sfl", "superfluid"):
+    for cmd in ("kinet",):
         found = shutil.which(cmd)
         if not found:
             check("warn", cmd, f"'{cmd}' is not on PATH")
             continue
         try:
             with open(found, "rb") as f:
-                ours = b"superfluid_cli" in f.read(4096)
+                ours = b"kinet_cli" in f.read(4096)
         except OSError:
             ours = False
         check("ok" if ours else "warn", cmd,
-              found if ours else f"{found} is first on PATH but does not look like Superfluid")
+              found if ours else f"{found} is first on PATH but does not look like Kinet")
     check("ok" if shutil.which("git") else "warn", "git",
           "found (used to notice changed files)" if shutil.which("git") else "not found; staleness checks are off")
     enc = (getattr(sys.stdout, "encoding", "") or "").lower()
@@ -1033,7 +1033,7 @@ def cmd_doctor(args) -> int:
 
     failed = any(c["status"] == "fail" for c in checks)
     if _json(args):
-        jsonout.emit({"superfluid": jsonout.SCHEMA, "ok": not failed, "command": "doctor", "checks": checks,
+        jsonout.emit({"kinet": jsonout.SCHEMA, "ok": not failed, "command": "doctor", "checks": checks,
                       "warnings": [], "next": []})
     else:
         style = _styles()[0]
@@ -1055,7 +1055,7 @@ def _resolve_recent(args):
 
     try:
         return _resolve(args)
-    except state.SflError as e:
+    except state.KinetError as e:
         if e.code != "no_workflow" or getattr(args, "id", None):
             raise
         last = next((w for w in state.load_all() if same_dir(w.cwd, os.getcwd())), None)
@@ -1089,7 +1089,7 @@ def cmd_export(args) -> int:
     wf = state.load(wf_id)
     text, summary = export.build(wf, args.format or "sh")
     if _json(args):
-        out = {"superfluid": jsonout.SCHEMA, "ok": True, "command": "export", "workflow_id": wf.id,
+        out = {"kinet": jsonout.SCHEMA, "ok": True, "command": "export", "workflow_id": wf.id,
                "script": text, "warnings": [], "next": []}
         out.update(summary)
         jsonout.emit(out)
@@ -1122,9 +1122,9 @@ def cmd_save(args) -> int:
     data = state.save_named(args.name, wf)
     skipped = [s.n for s in wf.steps if s.status == "skipped"]
     if _json(args):
-        jsonout.emit({"superfluid": jsonout.SCHEMA, "ok": True, "command": "save", "name": args.name,
+        jsonout.emit({"kinet": jsonout.SCHEMA, "ok": True, "command": "save", "name": args.name,
                       "steps": data["steps"], "from": wf.id, "warnings": [],
-                      "next": [{"action": "run", "argv": ["sfl", "run", "@" + args.name, "--json"]}]})
+                      "next": [{"action": "run", "argv": ["kinet", "run", "@" + args.name, "--json"]}]})
         return 0
     style = _styles()[0]
     n = len(data["steps"])
@@ -1132,7 +1132,7 @@ def cmd_save(args) -> int:
              f"@{args.name} (from workflow {wf.id})."]
     if skipped:
         lines.append(style.gray(f"  {render.steps_phrase(skipped).capitalize()} skipped, so not included."))
-    lines += ["", f"Next: sfl run @{args.name}" + style.gray("   (in any folder)")]
+    lines += ["", f"Next: kinet run @{args.name}" + style.gray("   (in any folder)")]
     render.emit(lines)
     return 0
 
@@ -1142,9 +1142,9 @@ def cmd_last(args) -> int:
 
     cmd, path = context.last_command()
     if not cmd:
-        raise state.SflError(
+        raise state.KinetError(
             "no_history", "Couldn't find a command in your shell history.", 3,
-            "Superfluid reads $HISTFILE, ~/.zsh_history or ~/.bash_history. Many shells only save history\n"
+            "Kinet reads $HISTFILE, ~/.zsh_history or ~/.bash_history. Many shells only save history\n"
             "when they exit; in zsh, 'setopt INC_APPEND_HISTORY' saves each command right away.")
     commands = parser.split_steps(cmd)
     style = _styles()[0]
@@ -1155,14 +1155,14 @@ def cmd_last(args) -> int:
                     + [f"  {str(i).rjust(width)}  {render.one_line(c)}" for i, c in enumerate(commands, 1)] + [""])
     if args.dry_run:
         if _json(args):
-            jsonout.emit({"superfluid": jsonout.SCHEMA, "ok": True, "command": "last", "dry_run": True,
+            jsonout.emit({"kinet": jsonout.SCHEMA, "ok": True, "command": "last", "dry_run": True,
                           "found": cmd, "history_file": path, "steps": commands, "warnings": [], "next": []})
         else:
-            render.emit(["Nothing was run.", "Next: sfl last" + style.gray("   (to run it)")])
+            render.emit(["Nothing was run.", "Next: kinet last" + style.gray("   (to run it)")])
         return 0
     if not confirm(args, f"Run {'it' if len(commands) == 1 else 'them'} as a workflow in "
                          f"{context.short_path(os.getcwd())}?"):
-        raise state.SflError("cancelled", "Nothing was run.", 1)
+        raise state.KinetError("cancelled", "Nothing was run.", 1)
     return _start_workflow(args, commands, [False] * len(commands), cmd)
 
 
@@ -1213,7 +1213,7 @@ def cmd_history(args, limit: int = 20) -> int:
     stats = _stats() if getattr(args, "stats", False) else None
     if _json(args):
         out = {
-            "superfluid": jsonout.SCHEMA, "ok": True, "command": "history",
+            "kinet": jsonout.SCHEMA, "ok": True, "command": "history",
             "workflows": [{
                 "id": w.id, "state": w.state, "cwd": w.cwd, "steps_done": w.done_count(),
                 "steps_total": len(w.steps), "created_at": w.created_at, "updated_at": w.updated_at,
@@ -1244,8 +1244,8 @@ def cmd_help(args) -> int:
     else:
         info = command_info(topic)
         if info is None:
-            raise state.SflError("usage_error", f"Superfluid has no command '{topic}'.", 2, "See every command: sfl help all")
-        parser = build_parser().sfl_commands[info[0]]  # type: ignore[attr-defined]
+            raise state.KinetError("usage_error", f"Kinet has no command '{topic}'.", 2, "See every command: kinet help all")
+        parser = build_parser().kinet_commands[info[0]]  # type: ignore[attr-defined]
         render.emit(render.command_help(style, info, parser.format_help()))
     return 0
 
@@ -1268,7 +1268,7 @@ def cmd_completions(args) -> int:
     from importlib import resources
 
     # One path piece per joinpath: Python 3.9 inside a zipapp accepts no more.
-    script = resources.files(__package__).joinpath("completions").joinpath(f"sfl.{args.shell}").read_text(
+    script = resources.files(__package__).joinpath("completions").joinpath(f"kinet.{args.shell}").read_text(
         encoding="utf-8")
     sys.stdout.write(script)
     return 0
@@ -1293,7 +1293,7 @@ def cmd_complete(args) -> int:
         elif args.what == "flags" and args.arg:
             info = command_info(args.arg)
             if info is not None:
-                parser = build_parser().sfl_commands[info[0]]  # type: ignore[attr-defined]
+                parser = build_parser().kinet_commands[info[0]]  # type: ignore[attr-defined]
                 out = sorted({o for a in parser._actions for o in a.option_strings if o.startswith("--")})
     except Exception:  # noqa: BLE001
         out = []
@@ -1303,7 +1303,7 @@ def cmd_complete(args) -> int:
 
 
 def cmd_default(args) -> int:
-    """Bare `sfl`: a guided menu in a terminal; otherwise status or how to start."""
+    """Bare `kinet`: a guided menu in a terminal; otherwise status or how to start."""
     from . import jsonout, menu, render, state
 
     if getattr(args, "id", None):
@@ -1315,7 +1315,7 @@ def cmd_default(args) -> int:
     if wf is not None:
         return cmd_status(args)
     if _json(args):
-        jsonout.emit({"superfluid": jsonout.SCHEMA, "ok": True, "command": "status", "workflow": None,
+        jsonout.emit({"kinet": jsonout.SCHEMA, "ok": True, "command": "status", "workflow": None,
                       "failed_step": None, "warnings": [], "next": jsonout.next_actions(None)})
     else:
         from . import context
@@ -1337,7 +1337,7 @@ def cmd_default(args) -> int:
 def _run_sub(parent, argv: List[str]) -> int:
     from . import parser as step_parser
     from . import render
-    from .state import SflError
+    from .state import KinetError
 
     if getattr(parent, "notify", False) and argv[0] in ("continue", "replace", "insert", "skip", "retry"):
         argv = argv + ["--notify"]
@@ -1351,7 +1351,7 @@ def _run_sub(parent, argv: List[str]) -> int:
     except step_parser.ParseError as e:
         render.emit(render.parse_error(err_style, e), sys.stderr)
         return 2
-    except SflError as e:
+    except KinetError as e:
         render.emit(e.lines if e.lines else render.error(err_style, e), sys.stderr)
         return e.exit_code
 
@@ -1410,7 +1410,7 @@ def _after_action(args, wf_id: str, code: int) -> int:
 
     try:
         wf = state.load(wf_id)
-    except state.SflError:
+    except state.KinetError:
         return code
     problem = wf.problem_step()
     if wf.state == "failed" and problem is not None and problem.status in ("failed", "stalled") \
@@ -1507,7 +1507,7 @@ def _correct_typo(argv: List[str], json_mode: bool) -> List[str]:
     import shutil
 
     from . import menu
-    from .state import SflError
+    from .state import KinetError
 
     i = _verb_index(argv)
     if i is None:
@@ -1518,29 +1518,29 @@ def _correct_typo(argv: List[str], json_mode: bool) -> List[str]:
         return argv
     guess = difflib.get_close_matches(word, verbs, n=1, cutoff=0.75)
     if guess:
-        question = f"Superfluid has no command '{word}'. Did you mean {guess[0]}?"
+        question = f"Kinet has no command '{word}'. Did you mean {guess[0]}?"
         if menu.interactive(json_mode):
             if menu.ask_yes_no(question, default=True):
                 return argv[:i] + [guess[0]] + argv[i + 1:]
-            raise SflError("usage_error", f"Superfluid has no command '{word}'.", 2, "See every command: sfl help all")
-        fixed = ["sfl"] + argv[:i] + [guess[0]] + argv[i + 1:]
-        raise SflError("unknown_command", question, 2, "Try: " + " ".join(shlex.quote(a) for a in fixed),
+            raise KinetError("usage_error", f"Kinet has no command '{word}'.", 2, "See every command: kinet help all")
+        fixed = ["kinet"] + argv[:i] + [guess[0]] + argv[i + 1:]
+        raise KinetError("unknown_command", question, 2, "Try: " + " ".join(shlex.quote(a) for a in fixed),
                        next=[{"action": "suggestion", "argv": [a for a in fixed if a != "--json"] + ["--json"]}])
     rest = argv[i:]
     if " " in word or shutil.which(word):
-        hint = "To run it as a step: sfl run " + shlex.quote(" ".join(rest))
+        hint = "To run it as a step: kinet run " + shlex.quote(" ".join(rest))
     else:
-        hint = "See every command: sfl help all"
-    raise SflError("unknown_command", f"Superfluid has no command '{word}'.", 2, hint)
+        hint = "See every command: kinet help all"
+    raise KinetError("unknown_command", f"Kinet has no command '{word}'.", 2, hint)
 
 
 def main(argv: Optional[List[str]] = None) -> int:
     if sys.platform.startswith("win") or os.name == "nt":
-        sys.stderr.write("Superfluid does not support Windows yet. It runs on macOS and Linux.\n")
+        sys.stderr.write("Kinet does not support Windows yet. It runs on macOS and Linux.\n")
         return 1
 
     from . import jsonout, parser, render
-    from .state import SflError
+    from .state import KinetError
 
     argv = list(sys.argv[1:] if argv is None else argv)
     json_mode = "--json" in argv or "--events" in argv
@@ -1564,7 +1564,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         else:
             render.emit(render.parse_error(err_style, e), sys.stderr)
         return 2
-    except SflError as e:
+    except KinetError as e:
         if json_mode:
             jsonout.emit(jsonout.error(command, e))
         else:

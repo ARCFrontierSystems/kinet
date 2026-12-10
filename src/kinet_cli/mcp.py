@@ -1,4 +1,4 @@
-"""`sfl mcp`: a Model Context Protocol server on stdin/stdout.
+"""`kinet mcp`: a Model Context Protocol server on stdin/stdout.
 
 JSON-RPC 2.0, one message per line, standard library only. Implements
 `initialize`, `tools/list`, `tools/call` (and `ping`). Every tool runs the same
@@ -26,7 +26,7 @@ from . import __version__
 PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"]
 
 INSTRUCTIONS = (
-    "Superfluid runs a sequence of shell commands and saves progress after every step. When a step fails, "
+    "Kinet runs a sequence of shell commands and saves progress after every step. When a step fails, "
     "read failed_step and next in the result, repair with replace/insert/skip/retry, and the workflow "
     "continues from the failed step; earlier successful steps are not rerun. Pass cwd as your project folder."
 )
@@ -181,7 +181,7 @@ def call_tool(name: str, arguments: Dict[str, Any]) -> Tuple[Dict[str, Any], int
     except ValueError:
         envelope = None
     if not isinstance(envelope, dict):
-        envelope = {"superfluid": 1, "ok": False, "command": name,
+        envelope = {"kinet": 1, "ok": False, "command": name,
                     "error": {"code": "internal_error", "message": "The command produced no JSON result."}}
     return envelope, code
 
@@ -208,7 +208,7 @@ def handle(message: Any) -> Optional[Dict[str, Any]]:
             result: Dict[str, Any] = {
                 "protocolVersion": wanted if wanted in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[0],
                 "capabilities": {"tools": {"listChanged": False}},
-                "serverInfo": {"name": "superfluid", "version": __version__},
+                "serverInfo": {"name": "kinet", "version": __version__},
                 "instructions": INSTRUCTIONS,
             }
         elif method == "ping":
@@ -222,7 +222,7 @@ def handle(message: Any) -> Optional[Dict[str, Any]]:
             try:
                 envelope, _ = call_tool(name, params.get("arguments") or {})
             except ToolError as e:
-                envelope = {"superfluid": 1, "ok": False, "command": name,
+                envelope = {"kinet": 1, "ok": False, "command": name,
                             "error": {"code": "invalid_arguments", "message": str(e)}}
             result = _result(envelope)
         elif method.startswith("notifications/"):

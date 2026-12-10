@@ -1,7 +1,7 @@
-# Superfluid tab completion for bash.
-# Add to ~/.bashrc:   eval "$(sfl completions bash)"
+# Kinet tab completion for bash.
+# Add to ~/.bashrc:   eval "$(kinet completions bash)"
 
-_sfl() {
+_kinet() {
     local prog cur prev verb
     prog="${COMP_WORDS[0]}"
     cur="${COMP_WORDS[COMP_CWORD]}"
@@ -38,4 +38,4 @@ _sfl() {
     fi
     return 0
 }
-complete -F _sfl sfl superfluid
+complete -F _kinet kinet
