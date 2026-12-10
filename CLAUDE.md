@@ -545,7 +545,7 @@ Every test uses a temporary `KINET_HOME`. Steps are tiny shell commands (`true`,
 | Golden output | `status` text with `NO_COLOR=1` matches snapshot files |
 | End-to-end | The installed `kinet` command runs in subprocesses; exit codes checked |
 
-CI: GitHub Actions on `ubuntu-latest` and `macos-latest`, Python 3.9 and 3.13 (plus one version in between).
+CI: GitHub Actions on `ubuntu-latest` and `macos-latest`, Python 3.9 and 3.13 (plus one version in between). (Python 3.9 on Linux runs on `ubuntu-24.04`: `ubuntu-latest`, now 26.04, has no 3.9 build.)
 
 ---
 
