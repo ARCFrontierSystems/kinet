@@ -32,4 +32,10 @@ _sfl() {
   compadd -- ${(f)"$($prog __complete flags ${words[2]} 2>/dev/null)"}
 }
 
-compdef _sfl sfl superfluid
+# Installed as an autoloaded _sfl file (e.g. by Homebrew): complete now.
+# Sourced or eval'ed from ~/.zshrc: register the completion.
+if [[ ${zsh_eval_context[-1]} == loadautofunc ]]; then
+  _sfl "$@"
+else
+  compdef _sfl sfl superfluid
+fi

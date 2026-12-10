@@ -1267,7 +1267,9 @@ def cmd_prompt(args) -> int:
 def cmd_completions(args) -> int:
     from importlib import resources
 
-    script = resources.files(__package__).joinpath("completions", f"sfl.{args.shell}").read_text(encoding="utf-8")
+    # One path piece per joinpath: Python 3.9 inside a zipapp accepts no more.
+    script = resources.files(__package__).joinpath("completions").joinpath(f"sfl.{args.shell}").read_text(
+        encoding="utf-8")
     sys.stdout.write(script)
     return 0
 

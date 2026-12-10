@@ -1,0 +1,32 @@
+# Superfluid for AI coding agents
+
+Use Superfluid when you run **two or more shell commands in sequence** (install, build, test, deploy) and a
+failure part-way through would otherwise mean running everything again.
+
+**Run** the sequence with `--json`. Quote it; only `&&` splits steps. For `||`, `;` or pipes-with-logic, give
+each step with `-s`:
+
+    sfl run --json 'npm install && npm run build && npm test'
+    sfl run --json -s 'make || true' -s 'make test'
+
+stdout is exactly one JSON object; the steps' own output goes to stderr and to log files.
+
+**Read the result.** `ok: true` means every step finished. Otherwise `failed_step` is the step number,
+`workflow.steps[n-1]` has `exit`, `stderr_tail` (last 40 lines) and `log` (full output), and `next` lists
+ready-to-run commands (`argv`). The exit code is the failed step's own exit code; 6 means it stalled or timed
+out (often a hidden prompt: add a flag like `--yes`), 4 means a confirmation is needed, 7 means a run-once
+step was refused. `sfl explain --json` gives a compact summary of the failure.
+
+**Repair, then it continues automatically** from the failed step (earlier steps are not rerun):
+
+    sfl replace 2 'npm run build:prod' --json     # change the failed step's command
+    sfl insert --before 2 'npm ci' --json         # add a step
+    sfl skip 2 --json                             # skip it
+    sfl retry --json                              # run it again unchanged
+
+Add `--no-run` to change without running. **Resume** after fixing files yourself: `sfl continue --json`.
+
+**Rules.** Never prompt: if a result has `error.code == "needs_confirmation"`, read `warnings` (for example
+`side_effect_risk` before re-running `git push`) and only re-run with `--yes` when repeating it is safe.
+Add `-o` for steps that must never run twice (`-o 'npm publish'`). Steps get no stdin. `--events` streams
+one JSON line per event instead. An MCP server with the same tools is available as `sfl mcp`.

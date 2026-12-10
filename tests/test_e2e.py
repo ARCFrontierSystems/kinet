@@ -74,5 +74,31 @@ class InstalledCommandTests(TempHomeCase):
         self.assertEqual(p.returncode, 0)
 
 
+
+class ZipappTests(TempHomeCase):
+    """The single-file superfluid.pyz built for GitHub releases."""
+
+    def test_zipapp_builds_and_runs(self):
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts"))
+        import build_zipapp
+
+        pyz = build_zipapp.build(os.path.join(self.tmp, "superfluid.pyz"))
+        env = dict(self.env)
+        env.pop("PYTHONPATH", None)
+
+        def run(*args):
+            return subprocess.run([sys.executable, pyz, *args], cwd=self.work, env=env, stdin=subprocess.DEVNULL,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=60)
+
+        self.assertIn("superfluid", run("--version").stdout)
+        for shell in ("bash", "zsh", "fish"):
+            p = run("completions", shell)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertIn("__complete", p.stdout)
+        p = run("run", "--json", "echo hi && exit 4")
+        self.assertEqual(p.returncode, 4)
+        self.assertEqual(json.loads(p.stdout)["failed_step"], 2)
+
+
 if __name__ == "__main__":
     unittest.main()

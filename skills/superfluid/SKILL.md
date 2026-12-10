@@ -1,0 +1,54 @@
+---
+name: superfluid
+description: Run multi-step shell command sequences (install, build, test, deploy) with Superfluid (`sfl`) so a failure can be repaired and resumed from the failed step instead of rerunning everything. Use when running two or more dependent shell commands, when a long build or test sequence fails part-way, or when the user mentions sfl or Superfluid.
+---
+
+# Superfluid (`sfl`)
+
+Superfluid runs shell commands in order, saves progress after every step, and lets you repair a failed step
+and continue from it. Earlier successful steps are never rerun. Always pass `--json` and read the result.
+
+## Run
+
+```sh
+sfl run --json 'npm install && npm run build && npm test'
+sfl run --json -s 'make || true' -s 'make test'   # one step per -s; no splitting
+sfl run --json -s 'npm ci' -o 'npm publish'       # -o: run-once, never started twice
+```
+
+Quote the sequence. Only `&&` separates steps; `||`, `;`, `&`, `$( )`, backticks, heredocs and subshells
+at the top level are refused with `unsupported_syntax` and a suggested `-s` form. stdout is exactly one
+JSON object; step output goes to stderr and to log files. Steps get no stdin, so hidden prompts fail fast.
+
+## Read the result
+
+- `ok: true` and exit code 0: every step finished.
+- `failed_step`: the step number that failed. `workflow.steps[n-1]` has `exit`, `stderr_tail`, `log`.
+- `next`: commands you can run next, as `argv` arrays.
+- Exit codes: the failed step's own code; 2 usage/unsupported syntax; 3 no workflow; 4 needs confirmation;
+  5 locked by another process; 6 stalled or timed out; 7 run-once step refused.
+- `sfl explain --json`: failed step, command, exit, last error lines, git changes, done and remaining steps.
+
+## Repair and continue
+
+Each of these changes the workflow and then continues from the failed step automatically
+(add `--no-run` to only make the change):
+
+```sh
+sfl replace 2 'npm run build:prod' --json   # new command for step 2
+sfl insert --before 2 'npm ci' --json       # add a step
+sfl skip 2 --json                           # skip step 2
+sfl retry --json                            # run the failed step again
+sfl continue --json                         # resume after fixing files yourself
+sfl undo --json                             # reverse the last repair
+```
+
+## Rules
+
+- Never assume a prompt will be answered. If `error.code` is `needs_confirmation`, read `warnings`
+  (`side_effect_risk` means the step looks like it changes something remote, such as `git push` or
+  `npm publish`). Re-run with `--yes` only if repeating that step is safe.
+- A stalled step (exit 6) is usually waiting for input: replace it with a non-interactive form (`--yes`, `-y`,
+  `CI=1`).
+- Do not rerun completed steps by hand; use `sfl rerun N --json` only when their inputs changed.
+- When finished, `sfl export --sh` prints the repaired sequence as a script.
