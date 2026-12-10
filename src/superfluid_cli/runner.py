@@ -157,14 +157,26 @@ class Engine:
 
     def _run_builtin(self, step: Step, b: parser.Builtin) -> int:
         """Evaluate cd/export with the real shell so quoting and $VARS behave."""
+        cmd = step.run_cmd or step.cmd
         if b.kind == "cd":
-            rc, out = self._spawn_and_wait([SHELL, "-c", f"{step.cmd} >/dev/null && pwd"], capture=True)
+            rc, out = self._spawn_and_wait([SHELL, "-c", f"{cmd} >/dev/null && pwd"], capture=True)
             if rc == 0:
                 path = out.decode("utf-8", "surrogateescape").rstrip("\n")
                 step.set_cwd = path
                 self.cwd = path
             return rc
-        script = step.cmd + " && printf '%s\\0' " + " ".join(f'"${{{n}-}}"' for n in b.names)
+        if not step.run_cmd:
+            missing = [n for n in step.secret_env or [] if n not in self.env]
+            if missing:
+                names = ", ".join(missing)
+                step.note = f"{names} not set (value was not saved)"
+                self._warn(
+                    "env_not_saved",
+                    f"Step {step.n} sets {names}, whose value was not saved because the name looks secret. "
+                    f"Export it in your shell, then run: sfl continue",
+                )
+                return 1
+        script = cmd + " && printf '%s\\0' " + " ".join(f'"${{{n}-}}"' for n in b.names)
         rc, out = self._spawn_and_wait([SHELL, "-c", script], capture=True)
         if rc != 0:
             return rc
@@ -219,6 +231,7 @@ class Engine:
         except OSError as e:
             rc = 127
             step.note = f"could not start: {e.strerror or e}"
+        step.run_cmd = None  # the typed command is used once, never kept
         step.duration_s = round(time.monotonic() - t0, 1)
         step.finished_at = state.now_iso()
         step.pid = None

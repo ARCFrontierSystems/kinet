@@ -141,7 +141,7 @@ def _to_dict(obj, always: Tuple[str, ...], skip: Tuple[str, ...] = ()) -> Dict[s
 
 
 def _from_dict(cls, data: Dict[str, Any]):
-    names = {f.name for f in fields(cls)} - {"extra", "warnings"}
+    names = {f.name for f in fields(cls)} - {"extra", "warnings", "run_cmd"}
     known = {k: v for k, v in data.items() if k in names}
     extra = {k: v for k, v in data.items() if k not in names}
     return cls(**known, extra=extra)
@@ -168,10 +168,14 @@ class Step:
     set_cwd: Optional[str] = None
     set_env: Optional[Dict[str, str]] = None
     unsaved_env: Optional[List[str]] = None
+    # Names whose literal values were removed from `cmd` before saving.
+    secret_env: Optional[List[str]] = None
     extra: Dict[str, Any] = field(default_factory=dict)
+    # Never saved: the command as typed, used only by the run that created it.
+    run_cmd: Optional[str] = field(default=None, repr=False)
 
     def to_dict(self) -> Dict[str, Any]:
-        return _to_dict(self, always=("n", "cmd", "status", "once"))
+        return _to_dict(self, always=("n", "cmd", "status", "once"), skip=("run_cmd",))
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "Step":
@@ -180,7 +184,7 @@ class Step:
     def public(self) -> Dict[str, Any]:
         """The step as shown in --json output."""
         d = self.to_dict()
-        for k in ("pid", "boot_id", "set_env", "unsaved_env", "context"):
+        for k in ("pid", "boot_id", "set_env", "unsaved_env", "context", "secret_env"):
             d.pop(k, None)
         return d
 
@@ -206,9 +210,17 @@ class Workflow:
 
     @classmethod
     def new(cls, cwd: str, commands: List[str], source: Optional[str], once: Optional[List[bool]] = None) -> "Workflow":
+        from .parser import redact_secret_exports
+
         now = now_iso()
         once = once or [False] * len(commands)
-        steps = [Step(n=i + 1, cmd=c, once=o) for i, (c, o) in enumerate(zip(commands, once))]
+        steps = []
+        for i, (typed, o) in enumerate(zip(commands, once)):
+            saved_cmd, secret = redact_secret_exports(typed)
+            steps.append(Step(n=i + 1, cmd=saved_cmd, once=o, secret_env=secret or None,
+                              run_cmd=typed if secret else None))
+        if source is not None and any(s.secret_env for s in steps):
+            source = " && ".join(s.cmd for s in steps)  # never keep a secret in the source either
         return cls(
             id=new_id(), cwd=cwd, steps=steps, created_at=now, updated_at=now,
             source=source, context=context.git_context(cwd),

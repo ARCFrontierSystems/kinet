@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 SECRET_NAME_RE = re.compile(r"TOKEN|KEY|SECRET|PASSWORD|PASS|AUTH|CREDENTIAL", re.IGNORECASE)
 NAME_ASSIGN_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)=")
@@ -335,3 +335,26 @@ def builtin(cmd: str) -> Optional[Builtin]:
             names.append(m.group(1))
         return Builtin("export", names)
     return None
+
+
+def redact_secret_exports(cmd: str) -> Tuple[str, List[str]]:
+    """Rewrite `export API_TOKEN=abc` as `export API_TOKEN="$API_TOKEN"`.
+
+    The rewritten step is what gets saved: it holds no secret, and when it
+    runs again it takes the value from the environment instead. Returns the
+    command unchanged (and no names) if it has no secret-looking assignment.
+    """
+    b = builtin(cmd)
+    if b is None or b.kind != "export" or not any(is_secret_name(n) for n in b.names):
+        return cmd, []
+    words = _simple_words(cmd.strip()) or []
+    out = [words[0]]
+    secret: List[str] = []
+    for w in words[1:]:
+        name = NAME_ASSIGN_RE.match(w).group(1)  # type: ignore[union-attr]
+        if is_secret_name(name):
+            out.append(f'{name}="${name}"')
+            secret.append(name)
+        else:
+            out.append(w)
+    return " ".join(out), secret

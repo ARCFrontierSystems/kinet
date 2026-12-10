@@ -1,6 +1,6 @@
 import unittest
 
-from superfluid_cli.parser import ParseError, builtin, is_secret_name, split_steps
+from superfluid_cli.parser import ParseError, builtin, is_secret_name, redact_secret_exports, split_steps
 
 
 class SplitTests(unittest.TestCase):
@@ -151,6 +151,13 @@ class BuiltinTests(unittest.TestCase):
         for cmd in ["export A", "export A=1 B", "export A=1; echo", "exporter A=1", "export 1A=2", "export A=1 | cat"]:
             with self.subTest(cmd=cmd):
                 self.assertIsNone(builtin(cmd))
+
+    def test_redact_secret_exports(self):
+        self.assertEqual(redact_secret_exports("export A=1 API_TOKEN='s 3' B=2"),
+                         ('export A=1 API_TOKEN="$API_TOKEN" B=2', ["API_TOKEN"]))
+        self.assertEqual(redact_secret_exports("export A=1"), ("export A=1", []))
+        self.assertEqual(redact_secret_exports("echo API_TOKEN=x"), ("echo API_TOKEN=x", []))
+        self.assertEqual(builtin(redact_secret_exports("export DB_PASSWORD=x")[0]).names, ["DB_PASSWORD"])
 
     def test_secret_names(self):
         for name in ["API_TOKEN", "db_password", "AWS_SECRET_ACCESS_KEY", "GITHUB_AUTH", "MY_CREDENTIALS", "PASS"]:
