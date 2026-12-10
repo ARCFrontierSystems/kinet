@@ -44,7 +44,7 @@ pip install kinet-cli
 ```
 
 Or download `kinet.pyz` from a GitHub release and run it with `python3 kinet.pyz`, or use
-Homebrew: `brew install <owner>/tap/kinet`. This installs the `kinet` command.
+Homebrew: `brew install arcfrontiersystems/tap/kinet`. This installs the `kinet` command.
 Python 3.9 or newer on macOS or Linux. No other dependencies, no accounts, no network access,
 no telemetry.
 

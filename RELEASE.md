@@ -18,7 +18,7 @@ owner's explicit go-ahead, and the first public release is v1.0.0.
         the two only meet in Tab completion, and their settings and import names differ.
 - [x] **Logo:** new Kinet logo from the owner in `assets/logo.png` (2026-12-10).
 - [ ] **Trademark:** only if Kinet is ever sold commercially, check with a lawyer (include KiNET above).
-- [ ] **GitHub owner name:** replace `<owner>` / `OWNER` in `README.md` and `packaging/homebrew/kinet.rb`.
+- [x] **GitHub owner:** `ARCFrontierSystems` (filled in 2026-12-10); repository `ARCFrontierSystems/kinet`.
 
 ## 2. One-time setup (owner)
 
@@ -26,7 +26,7 @@ owner's explicit go-ahead, and the first public release is v1.0.0.
 - [ ] On GitHub, create an environment named `pypi` (Settings → Environments). Optionally require approval.
 - [ ] On PyPI, add a **trusted publisher** for the project `kinet-cli` (Account → Publishing → Add a
       pending publisher): owner and repository, workflow `release.yml`, environment `pypi`. No token is stored.
-- [ ] Create the tap repository `<owner>/homebrew-tap`.
+- [ ] Create the tap repository `ARCFrontierSystems/homebrew-tap`.
 
 ## 3. Each release
 
@@ -46,8 +46,8 @@ owner's explicit go-ahead, and the first public release is v1.0.0.
       (`curl -sL <url> | shasum -a 256`), and the `homepage`.
 - [ ] Test locally: `brew install --build-from-source ./packaging/homebrew/kinet.rb`,
       `brew test kinet`, `brew audit --strict --new kinet`.
-- [ ] Copy the formula to `<owner>/homebrew-tap` as `Formula/kinet.rb` and push.
-      Users then run `brew install <owner>/tap/kinet`.
+- [ ] Copy the formula to `ARCFrontierSystems/homebrew-tap` as `Formula/kinet.rb` and push.
+      Users then run `brew install arcfrontiersystems/tap/kinet`.
 
 ## Build locally without publishing
 

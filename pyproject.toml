@@ -24,6 +24,12 @@ classifiers = [
     "Topic :: Utilities",
 ]
 
+[project.urls]
+Homepage = "https://github.com/ARCFrontierSystems/kinet"
+Source = "https://github.com/ARCFrontierSystems/kinet"
+Issues = "https://github.com/ARCFrontierSystems/kinet/issues"
+Documentation = "https://github.com/ARCFrontierSystems/kinet#readme"
+
 [project.scripts]
 kinet = "kinet_cli.cli:main"
 
