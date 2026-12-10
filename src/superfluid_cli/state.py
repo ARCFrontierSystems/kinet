@@ -713,6 +713,49 @@ def find_current(cwd: str) -> Optional[Workflow]:
 
 
 # ---------------------------------------------------------------------------
+# Saved step lists (`sfl save <name>`, `sfl run @name`)
+
+_NAME_RE = __import__("re").compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+
+
+def saved_path(name: str) -> str:
+    if not _NAME_RE.match(name or ""):
+        raise SflError("bad_name", f"Can't use {name!r} as a name.", 2,
+                       "Use letters, digits, dot, dash or underscore, e.g. release or build-and-test.")
+    return os.path.join(state_home(), "saved", name + ".json")
+
+
+def save_named(name: str, wf: Workflow) -> Dict[str, Any]:
+    _ensure_dir(state_home())
+    _ensure_dir(os.path.join(state_home(), "saved"))
+    data = {
+        "superfluid": SCHEMA, "name": name, "saved_at": now_iso(), "from": wf.id,
+        "steps": [{"cmd": s.cmd, "once": s.once} for s in wf.steps if s.status != "skipped"],
+    }
+    atomic_write_json(saved_path(name), data)
+    return data
+
+
+def load_named(name: str) -> Dict[str, Any]:
+    path = saved_path(name)
+    try:
+        data = _read_json(path)
+    except (OSError, ValueError):
+        names = list_named()
+        hint = ("Saved: " + ", ".join("@" + n for n in names)) if names else "Save one with: sfl save <name>"
+        raise SflError("no_saved", f"Nothing is saved as {name!r}.", 3, hint)
+    _check_schema(data, "@" + name)
+    return data
+
+
+def list_named() -> List[str]:
+    try:
+        return sorted(n[:-5] for n in os.listdir(os.path.join(state_home(), "saved")) if n.endswith(".json"))
+    except OSError:
+        return []
+
+
+# ---------------------------------------------------------------------------
 # Lifetime stats
 
 

@@ -104,3 +104,89 @@ def short_path(path: str) -> str:
             if path.startswith(h.rstrip("/") + "/"):
                 return "~" + path[len(h.rstrip("/")):]
     return path
+
+
+# ---------------------------------------------------------------------------
+# Shell history, for `sfl last`.
+
+
+def history_files() -> list:
+    """$HISTFILE if set, else ~/.zsh_history and ~/.bash_history, newest first."""
+    candidates = []
+    env = os.environ.get("HISTFILE")
+    if env:
+        candidates.append(os.path.expanduser(env))
+    home = os.path.expanduser("~")
+    candidates += [os.path.join(os.environ.get("ZDOTDIR", home), ".zsh_history"),
+                   os.path.join(home, ".bash_history")]
+    seen, found = set(), []
+    for path in candidates:
+        if path not in seen and os.path.isfile(path):
+            seen.add(path)
+            found.append(path)
+    if not env:
+        found.sort(key=lambda p: os.path.getmtime(p), reverse=True)
+    return found
+
+
+def _unmetafy(data: bytes) -> bytes:
+    """zsh stores some bytes as 0x83 followed by the byte XOR 32."""
+    if b"\x83" not in data:
+        return data
+    out = bytearray()
+    it = iter(data)
+    for b in it:
+        if b == 0x83:
+            nxt = next(it, None)
+            if nxt is not None:
+                out.append(nxt ^ 32)
+        else:
+            out.append(b)
+    return bytes(out)
+
+
+_ZSH_EXT = re.compile(r"^: \d+:\d+;")
+
+
+def read_history(path: str, limit_bytes: int = 256 * 1024) -> list:
+    """Commands from a zsh or bash history file, oldest first."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            size = f.tell()
+            f.seek(max(0, size - limit_bytes))
+            data = f.read()
+    except OSError:
+        return []
+    if "zsh" in os.path.basename(path) or data.startswith(b": "):
+        data = _unmetafy(data)
+    text = data.decode("utf-8", "replace")
+    raw_lines = text.split("\n")
+    if size > limit_bytes:
+        raw_lines = raw_lines[1:]  # first line may be cut
+    commands, current = [], None
+    for line in raw_lines:
+        if current is not None:
+            current += "\n" + line
+        else:
+            if line.startswith("#") and line[1:].strip().isdigit():
+                continue  # bash HISTTIMEFORMAT timestamps
+            current = _ZSH_EXT.sub("", line)
+        if current.endswith("\\") and not current.endswith("\\\\"):
+            current = current[:-1]  # zsh continues multi-line commands with a backslash
+            continue
+        if current.strip():
+            commands.append(current.strip())
+        current = None
+    return commands
+
+
+def last_command(skip_prefixes=("sfl", "superfluid")) -> tuple:
+    """(command, history file) for the newest command that isn't Superfluid itself."""
+    for path in history_files():
+        for cmd in reversed(read_history(path)):
+            first = cmd.split(None, 1)[0] if cmd.split() else ""
+            if os.path.basename(first) in skip_prefixes:
+                continue
+            return cmd, path
+    return None, None

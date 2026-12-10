@@ -22,11 +22,15 @@ COMMANDS = [
     ("run", ["start"], "run", "Start a workflow: run steps in order, saving progress after each",
      ["sfl run 'npm install && npm run build && npm test'",
       "sfl run -s 'npm ci' -s 'npm test' -o 'npm publish'",
+      "sfl run -f steps.txt          (one step per line)",
+      "sfl run @release              (a list saved with sfl save)",
       "sfl run --detach 'make data && make train'"]),
     ("continue", ["resume", "go"], "run", "Pick up from the first step that is not done",
      ["sfl continue", "sfl continue --id 20261210-1432-k7q2"]),
     ("status", ["st"], "run", "Show every step: state, time, failure, what to do next",
      ["sfl status", "sfl status --json"]),
+    ("explain", ["why"], "run", "A short summary of what failed, for you or an AI assistant",
+     ["sfl why", "sfl explain 2", "sfl explain --json"]),
     ("log", [], "run", "Print a step's saved output", ["sfl log", "sfl log 2"]),
     ("pause", ["stop"], "run", "Stop a running workflow after its current step (from any terminal)",
      ["sfl pause"]),
@@ -40,6 +44,11 @@ COMMANDS = [
     ("rerun", ["invalidate"], "repair", "Mark step N and later steps to run again",
      ["sfl rerun 1", "sfl rerun 4 --force-once"]),
     ("undo", [], "repair", "Reverse the last replace, insert, skip or rerun", ["sfl undo"]),
+    ("export", [], "reuse", "Write the repaired steps as a shell script or Markdown",
+     ["sfl export --sh > setup.sh", "sfl export --md"]),
+    ("save", [], "reuse", "Save the repaired step list under a name", ["sfl save release", "sfl run @release"]),
+    ("last", [], "reuse", "Turn the last command in your shell history into a workflow (asks first)",
+     ["sfl last", "sfl last --dry-run"]),
     ("history", ["ls"], "manage", "Recent workflows; --stats adds time not rerun",
      ["sfl history", "sfl history --stats"]),
     ("abandon", [], "manage", "Close the workflow without running more", ["sfl abandon"]),
@@ -52,9 +61,11 @@ COMMANDS = [
      ["eval \"$(sfl completions zsh)\"       (add to ~/.zshrc)",
       "eval \"$(sfl completions bash)\"      (add to ~/.bashrc)",
       "sfl completions fish > ~/.config/fish/completions/sfl.fish"]),
+    ("mcp", [], "shell", "Start the MCP server for AI agents (JSON-RPC on stdin/stdout)", ["sfl mcp"]),
     ("help", [], "shell", "Examples-first help", ["sfl help", "sfl help all", "sfl help fix"]),
 ]
-GROUPS = [("run", "Run and check"), ("repair", "Repair"), ("manage", "Manage"), ("shell", "Shell")]
+GROUPS = [("run", "Run and check"), ("repair", "Repair"), ("reuse", "Reuse"), ("manage", "Manage"),
+          ("shell", "Shell and agents")]
 STEP_VERBS = ("retry", "again", "skip", "replace", "fix", "edit", "rerun", "invalidate", "log")
 
 
@@ -149,6 +160,8 @@ def _shared() -> argparse.ArgumentParser:
                    help="accept warnings and confirmations")
     g.add_argument("--id", metavar="ID", default=argparse.SUPPRESS,
                    help="act on this workflow instead of the current one")
+    g.add_argument("--events", action="store_true", default=argparse.SUPPRESS,
+                   help="stream one JSON line per event to stdout (implies --json)")
     return p
 
 
@@ -188,11 +201,14 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("-o", "--once", dest="steps", action=_StepAction, const=True, metavar="CMD",
                      help="add a run-once step: never started a second time")
     run.add_argument("--dry-run", action="store_true", help="show the parsed steps and run nothing")
+    run.add_argument("-f", "--file", metavar="FILE", help="read steps from a file: one per line, # for comments")
     run.add_argument("--detach", action="store_true", help="run in the background; safe to close the terminal")
     _limit_flags(run)
 
     _limit_flags(add("continue", cmd_continue))
     add("status", cmd_status)
+    exp = add("explain", cmd_explain)
+    exp.add_argument("step", nargs="?", type=int, metavar="N")
     log = add("log", cmd_log)
     log.add_argument("step", nargs="?", type=int, metavar="N")
     add("pause", cmd_pause)
@@ -229,6 +245,16 @@ def build_parser() -> argparse.ArgumentParser:
 
     _repair_flags(add("undo", cmd_undo), no_run=False)
 
+    export = add("export", cmd_export)
+    fmt = export.add_mutually_exclusive_group()
+    fmt.add_argument("--sh", dest="format", action="store_const", const="sh", help="a shell script (default)")
+    fmt.add_argument("--md", dest="format", action="store_const", const="md", help="a Markdown snippet")
+    save = add("save", cmd_save)
+    save.add_argument("name")
+    last = add("last", cmd_last)
+    last.add_argument("--dry-run", action="store_true", help="show the steps without running them")
+    _limit_flags(last)
+    add("mcp", cmd_mcp)
     hist = add("history", cmd_history)
     hist.add_argument("--stats", action="store_true", help="add totals of time not rerun")
     add("abandon", cmd_abandon)
@@ -385,9 +411,12 @@ def _execute(args, command: str, wf, header_lines: List[str], explicit: bool, re
             "steps": stale,
         })
     _apply_limits(args, wf)
-    engine = runner.Engine(wf, None, json_mode)
-    if json_mode:
-        ui: runner.UI = runner.UI()
+    events = getattr(args, "events", False)
+    engine = runner.Engine(wf, None, json_mode, echo=not events)
+    if events:
+        ui: runner.UI = jsonout.EventsUI(wf)
+    elif json_mode:
+        ui = runner.UI()
     else:
         render.emit(header_lines)
         ui = render.HumanUI(out_style, wf, terminal=engine.terminal)
@@ -412,7 +441,9 @@ def _execute(args, command: str, wf, header_lines: List[str], explicit: bool, re
              and problem is not None and problem.status in ("failed", "stalled"))
     args.offer_menu = offer
     args.wf_id_ran = wf.id
-    if json_mode:
+    if events:
+        ui.finished(jsonout.run_result(command, wf, outcome, explicit_id=bool(hint)))  # type: ignore[attr-defined]
+    elif json_mode:
         jsonout.emit(jsonout.run_result(command, wf, outcome, explicit_id=bool(hint)))
     else:
         render.emit(render.after_run(out_style, wf, outcome, hint,
@@ -507,31 +538,58 @@ def _repair(args, command: str, edit: Callable, auto_continue: bool = True) -> i
 # Commands
 
 
-def cmd_run(args) -> int:
-    from . import jsonout, parser, render, state
+def _read_steps_file(path: str) -> List[str]:
+    from .state import SflError
 
-    json_mode = _json(args)
-    if args.text and args.steps:
-        raise state.SflError("usage_error", "Give the steps as one quoted string or with -s/-o, not both.", 2,
+    try:
+        with open(path, encoding="utf-8") as f:
+            lines = f.read().splitlines()
+    except OSError as e:
+        raise SflError("usage_error", f"Can't read {path}: {e.strerror}.", 2)
+    steps = [line.strip() for line in lines if line.strip() and not line.strip().startswith("#")]
+    if not steps:
+        raise SflError("usage_error", f"{path} has no steps (blank lines and # comments are ignored).", 2)
+    return steps
+
+
+def cmd_run(args) -> int:
+    from . import parser, state
+
+    given = [bool(args.text), bool(args.steps), bool(args.file)]
+    if sum(given) > 1:
+        raise state.SflError("usage_error", "Give the steps one way: a quoted string, -s/-o, or -f FILE.", 2,
                              "Example: sfl run -s 'npm install' -s 'npm test'")
     once: List[bool] = []
-    if args.text:
-        source: Optional[str] = " ".join(args.text)
+    source: Optional[str] = None
+    if args.text and len(args.text) == 1 and args.text[0].startswith("@"):
+        saved = state.load_named(args.text[0][1:])
+        commands = [s["cmd"] for s in saved["steps"]]
+        once = [bool(s.get("once")) for s in saved["steps"]]
+        source = args.text[0]
+    elif args.text:
+        source = " ".join(args.text)
         commands = parser.split_steps(source)
-        once = [False] * len(commands)
     elif args.steps:
         commands = [c.strip() for c, _ in args.steps]
         once = [o for _, o in args.steps]
         if any(not c for c in commands):
             raise state.SflError("usage_error", "A step given with -s or -o is empty.", 2)
-        source = None
+    elif args.file:
+        commands = _read_steps_file(args.file)
+        source = f"-f {args.file}"
     else:
         raise state.SflError("usage_error", "Nothing to run.", 2,
                              "Example: sfl run 'npm install && npm test'")
+    return _start_workflow(args, commands, once or [False] * len(commands), source)
 
+
+def _start_workflow(args, commands: List[str], once: List[bool], source: Optional[str]) -> int:
+    from . import jsonout, parser, render, state
+
+    json_mode = _json(args)
     cwd = os.getcwd()
     out_style, _ = _styles()
-    if args.dry_run:
+    if getattr(args, "dry_run", False):
         if json_mode:
             steps = [{"n": i, "cmd": c, "builtin": bool(parser.builtin(c)), "once": o}
                      for i, (c, o) in enumerate(zip(commands, once), 1)]
@@ -545,7 +603,7 @@ def cmd_run(args) -> int:
     wf = state.Workflow.new(cwd, commands, source, once)
     _apply_limits(args, wf)
     lock = state.WorkflowLock(wf.id).acquire()
-    if args.detach:
+    if getattr(args, "detach", False):
         return _run_detached(args, wf, lock)
     try:
         state.save(wf)
@@ -770,7 +828,7 @@ def _pick_log_step(wf, n: Optional[int]):
 def cmd_log(args) -> int:
     from . import jsonout, runner, state
 
-    wf_id, _ = _resolve(args)
+    wf_id, _ = _resolve_recent(args)
     wf = state.load(wf_id)
     step = _pick_log_step(wf, args.step)
     if not step.log or not os.path.exists(step.log):
@@ -989,6 +1047,131 @@ def cmd_doctor(args) -> int:
     return 1 if failed else 0
 
 
+def _resolve_recent(args):
+    """Like _resolve, but falls back to the newest workflow here even if it
+    finished: exporting or explaining the version that worked must work."""
+    from . import state
+    from .context import same_dir
+
+    try:
+        return _resolve(args)
+    except state.SflError as e:
+        if e.code != "no_workflow" or getattr(args, "id", None):
+            raise
+        last = next((w for w in state.load_all() if same_dir(w.cwd, os.getcwd())), None)
+        if last is None:
+            raise
+        return last.id, True
+
+
+def cmd_explain(args) -> int:
+    from . import explain, jsonout, state
+
+    wf_id, explicit = _resolve_recent(args)
+    wf = state.load(wf_id)
+    step = explain.pick_step(wf, args.step)
+    facts = explain.facts(wf, step)
+    if _json(args):
+        out = jsonout.envelope("explain", True, wf, bool(_id_hint(wf, explicit)))
+        out.update(facts)
+        jsonout.emit(out)
+    else:
+        from . import render
+
+        render.emit(explain.lines(_styles()[0], wf, facts))
+    return 0
+
+
+def cmd_export(args) -> int:
+    from . import export, jsonout, render, state
+
+    wf_id, _ = _resolve_recent(args)
+    wf = state.load(wf_id)
+    text, summary = export.build(wf, args.format or "sh")
+    if _json(args):
+        out = {"superfluid": jsonout.SCHEMA, "ok": True, "command": "export", "workflow_id": wf.id,
+               "script": text, "warnings": [], "next": []}
+        out.update(summary)
+        jsonout.emit(out)
+        return 0
+    sys.stdout.write(text)
+    sys.stdout.flush()
+    if not sys.stdout.isatty():
+        err = _styles()[1]
+        where = export.stdout_path()
+        repaired = summary["repaired"]
+        note = ""
+        if repaired:
+            first = repaired[0]
+            note = (f" ({len(repaired)} repaired: step {first['n']} is now {render.one_line(first['cmd'])})"
+                    if len(repaired) == 1 else f" ({len(repaired)} repaired)")
+        mark = err.green("✓" if err.unicode else "ok")
+        render.emit([f"{mark} Wrote {summary['steps']} step{'s' if summary['steps'] != 1 else ''}"
+                     + (f" to {where}" if where else "") + note], sys.stderr)
+    return 0
+
+
+def cmd_save(args) -> int:
+    from . import jsonout, render, state
+
+    wf_id, _ = _resolve_recent(args)
+    wf = state.load(wf_id)
+    if os.path.exists(state.saved_path(args.name)):
+        if not confirm(args, f"A step list is already saved as @{args.name}. Replace it?"):
+            raise _cancelled()
+    data = state.save_named(args.name, wf)
+    skipped = [s.n for s in wf.steps if s.status == "skipped"]
+    if _json(args):
+        jsonout.emit({"superfluid": jsonout.SCHEMA, "ok": True, "command": "save", "name": args.name,
+                      "steps": data["steps"], "from": wf.id, "warnings": [],
+                      "next": [{"action": "run", "argv": ["sfl", "run", "@" + args.name, "--json"]}]})
+        return 0
+    style = _styles()[0]
+    n = len(data["steps"])
+    lines = [f"{style.green('✓' if style.unicode else 'ok')} Saved {n} step{'s' if n != 1 else ''} as "
+             f"@{args.name} (from workflow {wf.id})."]
+    if skipped:
+        lines.append(style.gray(f"  {render.steps_phrase(skipped).capitalize()} skipped, so not included."))
+    lines += ["", f"Next: sfl run @{args.name}" + style.gray("   (in any folder)")]
+    render.emit(lines)
+    return 0
+
+
+def cmd_last(args) -> int:
+    from . import context, jsonout, parser, render, state
+
+    cmd, path = context.last_command()
+    if not cmd:
+        raise state.SflError(
+            "no_history", "Couldn't find a command in your shell history.", 3,
+            "Superfluid reads $HISTFILE, ~/.zsh_history or ~/.bash_history. Many shells only save history\n"
+            "when they exit; in zsh, 'setopt INC_APPEND_HISTORY' saves each command right away.")
+    commands = parser.split_steps(cmd)
+    style = _styles()[0]
+    if not _json(args):
+        width = len(str(len(commands)))
+        render.emit([f"Last command in your shell history ({context.short_path(path)}):", f"    {render.one_line(cmd)}",
+                     "", f"As {len(commands)} step{'s' if len(commands) != 1 else ''}:"]
+                    + [f"  {str(i).rjust(width)}  {render.one_line(c)}" for i, c in enumerate(commands, 1)] + [""])
+    if args.dry_run:
+        if _json(args):
+            jsonout.emit({"superfluid": jsonout.SCHEMA, "ok": True, "command": "last", "dry_run": True,
+                          "found": cmd, "history_file": path, "steps": commands, "warnings": [], "next": []})
+        else:
+            render.emit(["Nothing was run.", "Next: sfl last" + style.gray("   (to run it)")])
+        return 0
+    if not confirm(args, f"Run {'it' if len(commands) == 1 else 'them'} as a workflow in "
+                         f"{context.short_path(os.getcwd())}?"):
+        raise state.SflError("cancelled", "Nothing was run.", 1)
+    return _start_workflow(args, commands, [False] * len(commands), cmd)
+
+
+def cmd_mcp(args) -> int:
+    from . import mcp
+
+    return mcp.serve()
+
+
 def cmd_status(args) -> int:
     from . import jsonout, render, state
 
@@ -1133,8 +1316,14 @@ def cmd_default(args) -> int:
         jsonout.emit({"superfluid": jsonout.SCHEMA, "ok": True, "command": "status", "workflow": None,
                       "failed_step": None, "warnings": [], "next": jsonout.next_actions(None)})
     else:
+        from . import context
+
         out_style, _ = _styles()
-        render.emit(render.nothing_waiting(out_style, os.getcwd()))
+        try:
+            last_cmd, _ = context.last_command()
+        except Exception:  # noqa: BLE001 - a hint is never worth an error
+            last_cmd = None
+        render.emit(render.nothing_waiting(out_style, os.getcwd(), last_cmd))
     return 0
 
 
@@ -1196,10 +1385,13 @@ def _menu_action(args, wf, key: str) -> Optional[int]:
         _run_sub(args, ["undo"] + ident)
         return None
     if key == "l":
-        try:
-            _run_sub(args, ["log"] + ([n] if n else []) + ident)
-        except state.SflError:
-            pass
+        _run_sub(args, ["log"] + ([n] if n else []) + ident)
+        return None
+    if key == "e":
+        _run_sub(args, ["explain"] + ([n] if n and step.status != "pending" else []) + ident)
+        return None
+    if key == "x":
+        _run_sub(args, ["export"] + ident)
         return None
     if key == "h":
         _run_sub(args, ["history"])
@@ -1229,7 +1421,7 @@ def _failure_menu(args, wf_id: str, code: int) -> int:
     from . import menu, render, state
 
     style = _styles()[0]
-    keys = [("c", "continue"), ("r", "replace"), ("i", "insert"), ("s", "skip"), ("l", "log"), ("q", "quit")]
+    keys = [("c", "continue"), ("r", "replace"), ("i", "insert"), ("s", "skip"), ("e", "explain"), ("q", "quit")]
     while True:
         print("", flush=True)
         print(render.failure_menu(style, keys), flush=True)
@@ -1254,6 +1446,9 @@ def _guided_menu(args, wf) -> int:
         if step is not None:
             keys += [("c", f"Continue from step {step.n}"), ("r", f"Replace step {step.n}"),
                      ("i", f"Insert a step before {step.n}"), ("s", f"Skip step {step.n}")]
+            if wf.problem_step() is not None:
+                keys.append(("e", "Explain the failure"))
+            keys.append(("x", "Export as a script"))
             if step.log:
                 keys.append(("l", f"Show step {step.n}'s output"))
         else:
@@ -1346,13 +1541,15 @@ def main(argv: Optional[List[str]] = None) -> int:
     from .state import SflError
 
     argv = list(sys.argv[1:] if argv is None else argv)
-    json_mode = "--json" in argv
+    json_mode = "--json" in argv or "--events" in argv
     command = _guess_command(argv)
     _, err_style = _styles()
     try:
         argv = _correct_typo(argv, json_mode)
         args = build_parser().parse_args(argv)
         args.raw_argv = argv
+        if getattr(args, "events", False):
+            args.json = True  # never prompt; machine output only
         command = getattr(args, "canonical", None) or ("status" if not getattr(args, "verb", None) else command)
         func = getattr(args, "func", cmd_default)
         code = func(args)

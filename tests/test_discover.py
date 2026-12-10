@@ -16,7 +16,7 @@ class FailureMenuTests(TempHomeCase):
     def test_menu_after_failure_skip_then_finish(self):
         code, out = self.run_pty("run", "echo a >> c && false && echo c >> c", script=[(b"What next?", b"s")])
         self.assertEqual(code, 0, out)
-        self.assertIn("What next?  [c]ontinue  [r]eplace  [i]nsert  [s]kip  [l]og  [q]uit", out)
+        self.assertIn("What next?  [c]ontinue  [r]eplace  [i]nsert  [s]kip  [e]xplain  [q]uit", out)
         self.assertIn("Stopped at step 2. Step 1 is saved and will not rerun.", out)
         self.assertNotIn("Next: sfl continue", out)  # the menu replaces the Next line
         self.assertEqual(self.read_lines("c"), ["a", "c"])

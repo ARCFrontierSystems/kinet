@@ -104,3 +104,48 @@ def parse_error(command: Optional[str], err: parser.ParseError) -> Dict[str, Any
 def emit(obj: Dict[str, Any]) -> None:
     sys.stdout.write(json.dumps(obj, ensure_ascii=False) + "\n")
     sys.stdout.flush()
+
+
+class EventsUI(runner.UI):
+    """`--events`: one JSON object per line on stdout as things happen.
+
+    Events: step_started, step_output (a chunk of text), step_finished,
+    step_stalled, workflow_finished (which carries the final --json result).
+    """
+
+    def __init__(self, wf: Workflow):
+        import codecs
+
+        self.wf = wf
+        self._decoder_factory = codecs.getincrementaldecoder("utf-8")
+        self._decoder = self._decoder_factory("replace")
+
+    def emit(self, event: str, **data: Any) -> None:
+        line = {"superfluid": SCHEMA, "event": event, "workflow": self.wf.id, "time": state.now_iso()}
+        line.update(data)
+        sys.stdout.write(json.dumps(line, ensure_ascii=False) + "\n")
+        sys.stdout.flush()
+
+    def step_start(self, wf: Workflow, step) -> None:
+        self._decoder = self._decoder_factory("replace")
+        self.emit("step_started", step=step.n, cmd=step.cmd, attempt=step.attempts)
+
+    def output(self, wf: Workflow, step, chunk: bytes) -> None:
+        text = self._decoder.decode(chunk)
+        if text:
+            self.emit("step_output", step=step.n, data=text)
+
+    def step_end(self, wf: Workflow, step) -> None:
+        rest = self._decoder.decode(b"", final=True)
+        if rest:
+            self.emit("step_output", step=step.n, data=rest)
+        if step.status == "stalled":
+            tail = [x for x in (step.stderr_tail or "").split("\n") if x.strip()]
+            self.emit("step_stalled", step=step.n, note=step.note, last_line=tail[-1] if tail else None)
+        self.emit("step_finished", step=step.n, status=step.status, exit=step.exit, duration_s=step.duration_s,
+                  note=step.note)
+
+    def finished(self, result: Dict[str, Any]) -> None:
+        wf = result.get("workflow") or {}
+        self.emit("workflow_finished", state=wf.get("state"), exit_code=result.get("exit_code"),
+                  failed_step=result.get("failed_step"), result=result)

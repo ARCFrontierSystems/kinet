@@ -475,14 +475,19 @@ def history(style: Style, workflows: List[Workflow]) -> List[str]:
     return lines
 
 
-def nothing_waiting(style: Style, cwd: str) -> List[str]:
-    """Mockup 11 (without `sfl last`, which arrives in a later milestone)."""
-    return [
+def nothing_waiting(style: Style, cwd: str, last_cmd: Optional[str] = None) -> List[str]:
+    """Mockup 11."""
+    lines = [
         f"No workflow waiting in {short_path(cwd)}.",
         "",
         "  Start one:      sfl run 'npm install && npm test'",
-        "  Past runs:      sfl history",
     ]
+    if last_cmd:
+        shown = one_line(last_cmd)
+        shown = shown if len(shown) <= 40 else shown[:39] + ("…" if style.unicode else "~")
+        lines.append(f"  Recover last:   sfl last      (last command: {shown})")
+    lines.append("  Past runs:      sfl history")
+    return lines
 
 
 def parse_error(style: Style, err: parser.ParseError) -> List[str]:
@@ -604,8 +609,8 @@ def main_help(style: Style) -> List[str]:
         "  Run steps and keep progress     sfl run 'npm install && npm run build'",
         "  Pick up after a failure         sfl continue",
         "  Change the step that failed     sfl fix",
-        "  See what went wrong             sfl log",
-        "  Skip a step you don't need      sfl skip",
+        "  See what went wrong             sfl why",
+        "  Save the version that worked    sfl export",
         "",
         "  Every command: sfl help all   Details: sfl help <command>",
     ]

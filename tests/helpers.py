@@ -35,6 +35,12 @@ class TempHomeCase(unittest.TestCase):
             "TZ": "UTC",
         })
         self.env.pop("XDG_STATE_HOME", None)
+        # Never read the real user's shell history or dotfiles.
+        self.fake_home = os.path.join(self.tmp, "home")
+        os.makedirs(self.fake_home)
+        self.env["HOME"] = self.fake_home
+        for var in ("HISTFILE", "ZDOTDIR"):
+            self.env.pop(var, None)
         self._cleanup_pgids = []
 
     def tearDown(self):
