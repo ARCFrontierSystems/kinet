@@ -229,7 +229,7 @@ One JSON file per workflow: `workflows/<id>.json`, lock `workflows/<id>.lock`, l
 A step with `once: true` and `started_once: true` is never started again by `continue`, `retry` or `rerun`. Refuse with exit 7 and the message from mockup 19. `sfl rerun N --force-once` overrides after a confirmation (`--yes` in non-interactive mode).
 
 ### Side-effect warning list (heuristic, documented as such)
-Before **retrying** or **rerunning** a step that matches any of these, ask for confirmation (or require `--yes`): `git push`, `npm publish`, `pip upload`/`twine upload`, `docker push`, `kubectl apply|delete`, `terraform apply|destroy`, `rm -rf`, `curl -X (POST|PUT|DELETE|PATCH)`, `deploy`, `release`, `migrate`. Warning code: `side_effect_risk`.
+Before **retrying**, **rerunning**, or **continuing into** a step that has already been attempted and matches any of these, ask for confirmation (or require `--yes`; an approval given via `retry`/`rerun` covers one start — owner decision 2026-12-10): `git push`, `npm publish`, `pip upload`/`twine upload`, `docker push`, `kubectl apply|delete`, `terraform apply|destroy`, `rm -rf`, `curl -X (POST|PUT|DELETE|PATCH)`, `deploy`, `release`, `migrate`. Warning code: `side_effect_risk`.
 
 ### Edit log and undo
 Every `replace`, `insert`, `skip`, `rerun` appends to `edits` with enough data to reverse it. `undo` reverses the last edit.
