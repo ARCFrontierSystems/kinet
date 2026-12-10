@@ -281,6 +281,62 @@ class SideEffectTests(RepairCase):
         self.assertEqual(self.sfl("replace", "2", "echo deploy").returncode, 0)
 
 
+class ContinueSideEffectTests(RepairCase):
+    """`continue` (and repairs that continue) ask before re-running a tried risky step."""
+
+    def risky_failure(self):
+        p = self.sfl("run", "-s", "echo a >> c", "-s", "echo push >> c; test -f ok # git push")
+        self.assertEqual(p.returncode, 1)
+
+    def test_continue_asks_in_json_mode(self):
+        self.risky_failure()
+        p, data = self.sfl_json("continue")
+        self.assertEqual(p.returncode, 4)
+        self.assertEqual(data["error"]["code"], "needs_confirmation")
+        self.assertEqual([w["code"] for w in data["warnings"]], ["side_effect_risk"])
+        self.assertEqual(data["next"][0]["argv"], ["sfl", "continue", "--yes", "--json"])
+        self.assertEqual(self.read_lines("c"), ["a", "push"])  # nothing ran
+        self.touch("ok")
+        self.assertEqual(self.sfl("continue", "--yes").returncode, 0)
+        self.assertEqual(self.read_lines("c"), ["a", "push", "push"])
+
+    def test_continue_without_terminal_says_how(self):
+        self.risky_failure()
+        p = self.sfl("continue")
+        self.assertEqual(p.returncode, 4)
+        self.assertIn("Run it again anyway?", p.stderr)
+        self.assertIn("sfl continue --yes", p.stderr)
+
+    def test_approval_from_rerun_is_not_asked_twice_and_is_used_up(self):
+        self.risky_failure()
+        self.assertEqual(self.sfl("rerun", "2", "--yes").returncode, 0)
+        p = self.sfl("continue")
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)  # ran (and failed again) without asking
+        self.assertEqual(self.sfl("continue").returncode, 4)  # the approval covered one start
+
+    def test_insert_before_risky_step_saves_edit_then_asks(self):
+        self.risky_failure()
+        p, data = self.sfl_json("insert", "touch ok")
+        self.assertEqual(p.returncode, 4)
+        self.assertEqual(data["next"][0]["argv"], ["sfl", "continue", "--yes", "--json"])
+        self.assertEqual(self.cmds()[1], "touch ok")  # the edit was saved
+        self.assertEqual(self.sfl("continue", "--yes").returncode, 0)
+
+    def test_first_attempt_never_asks(self):
+        p = self.sfl("run", "-s", "test -f ok", "-s", "echo x >> c # deploy")
+        self.assertEqual(p.returncode, 1)
+        self.touch("ok")
+        self.assertEqual(self.sfl("continue").returncode, 0)
+
+    def test_declining_runs_nothing(self):
+        self.risky_failure()
+        code, out = self.run_pty("continue", script=[(b"[y/N]", b"\r")])
+        self.assertEqual(code, 1, out)
+        self.assertIn("Running it again could repeat that change. Run it again anyway? [y/N]", out)
+        self.assertIn("Stopped before running anything.", out)
+        self.assertEqual(self.read_lines("c"), ["a", "push"])
+
+
 class StalenessTests(RepairCase):
     def setUp(self):
         super().setUp()

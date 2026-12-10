@@ -169,6 +169,8 @@ class Step:
     started_once: bool = False
     # Set by `rerun --force-once`: allows one more start of a run-once step.
     force_once: bool = False
+    # Set when the user approved running a risky step again; used up when it starts.
+    allow_rerun: bool = False
     note: Optional[str] = None
     stderr_tail: Optional[str] = None
     context: Optional[Dict[str, str]] = None

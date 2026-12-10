@@ -33,7 +33,8 @@ Steps are split only on &&. Quote the whole sequence.
 
 
 def confirm(args: argparse.Namespace, question: str, lines: Optional[List[str]] = None,
-            warnings: Optional[List[Dict[str, Any]]] = None, code: str = "needs_confirmation") -> bool:
+            warnings: Optional[List[Dict[str, Any]]] = None, code: str = "needs_confirmation",
+            yes_argv: Optional[List[str]] = None) -> bool:
     """Ask a yes/no question, or refuse with exit 4 when we may not prompt.
 
     `--yes` accepts. In --json mode or without a terminal we never prompt.
@@ -44,11 +45,13 @@ def confirm(args: argparse.Namespace, question: str, lines: Optional[List[str]] 
     if getattr(args, "yes", False):
         return True
     if not menu.interactive(getattr(args, "json", False)):
-        argv = ["sfl"] + [a for a in getattr(args, "raw_argv", []) if a != "--json"] + ["--yes", "--json"]
+        argv = yes_argv or ["sfl"] + [a for a in getattr(args, "raw_argv", []) if a != "--json"] + ["--yes"]
+        how = " ".join(argv) if yes_argv else "add --yes"
         screen = list(lines or []) + [
             f"  {question}",
-            "  Not asking, because this is not an interactive terminal. To go ahead anyway, add --yes.",
+            f"  Not asking, because this is not an interactive terminal. To go ahead anyway: {how}",
         ]
+        argv = argv + ["--json"]
         raise SflError(code, f"{question} Confirmation is required; add --yes to accept.", 4,
                        "Add --yes to accept.", warnings=warnings,
                        next=[{"action": "confirm", "argv": argv}], lines=screen)
@@ -274,9 +277,25 @@ def _execute(args, command: str, wf, header_lines: List[str], explicit: bool, re
     """Run the engine for a locked workflow and report the result."""
     from . import jsonout, menu, render, runner
 
+    from . import state
+
     json_mode = _json(args)
     out_style, _ = _styles()
     hint = _id_hint(wf, explicit)
+    if not json_mode:
+        render.emit(header_lines)
+        header_lines = []
+    if resume:
+        # Steps this resume will run that already ran once and look risky.
+        to_run = [s for s in wf.steps if s.status not in ("done", "skipped")
+                  and not (s.once and s.started_once and not s.force_once)]
+        yes_argv = ["sfl", "continue"] + (["--id", wf.id] if hint else []) + ["--yes"]
+        _confirm_side_effects(
+            args, to_run, "Run it again", yes_argv=yes_argv,
+            declined=state.SflError("cancelled", "Stopped before running anything.", 1,
+                                    f"Next: sfl continue{hint}"),
+        )
+        state.save(wf)  # keep the approval if the run is interrupted before the step
     pre_warnings: List[Dict[str, Any]] = []
     stale, head_changed = _stale_steps(wf) if resume else ([], False)
     if stale:
@@ -325,11 +344,16 @@ def _once_refusal(wf, step, explicit: bool):
     )
 
 
-def _confirm_side_effects(args, steps, verb: str) -> None:
-    """Ask before running again steps that look like they change things elsewhere."""
+def _confirm_side_effects(args, steps, verb: str, yes_argv: Optional[List[str]] = None,
+                          declined=None) -> None:
+    """Ask before running again steps that look like they change things elsewhere.
+
+    Steps already approved (by retry or rerun) are not asked about again; an
+    approval is used up when the step starts.
+    """
     from . import parser, render
 
-    risky = [s for s in steps if s.attempts > 0 and parser.side_effect_match(s.cmd)]
+    risky = [s for s in steps if s.attempts > 0 and not s.allow_rerun and parser.side_effect_match(s.cmd)]
     if not risky:
         return
     lines = render.side_effect_warning(_styles()[0], risky, verb)
@@ -340,8 +364,10 @@ def _confirm_side_effects(args, steps, verb: str) -> None:
         "step": s.n,
     } for s in risky]
     question = lines[-1].strip() + f" {verb} anyway?"
-    if not confirm(args, question, lines[:-1], warnings):
-        raise _cancelled()
+    if not confirm(args, question, lines[:-1], warnings, yes_argv=yes_argv):
+        raise declined or _cancelled()
+    for s in risky:
+        s.allow_rerun = True
 
 
 def _repair(args, command: str, edit: Callable, auto_continue: bool = True) -> int:

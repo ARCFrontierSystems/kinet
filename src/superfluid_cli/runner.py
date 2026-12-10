@@ -218,6 +218,7 @@ class Engine:
         step.pid = None
         step.set_cwd = step.set_env = step.unsaved_env = None
         step.attempts += 1
+        step.allow_rerun = False  # an approval covers one start
         step.boot_id = context.boot_id()
         if step.once:
             step.started_once = True
