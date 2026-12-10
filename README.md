@@ -10,6 +10,10 @@ continue from the failed step instead of starting over.
 
 ## The 60-second demo
 
+<p align="center"><img src="https://raw.githubusercontent.com/ARCFrontierSystems/kinet/main/assets/demo.gif" alt="Kinet demo: npm install runs, the TypeScript build fails, a missing step is inserted from Kinet's menu, and the run continues without reinstalling" width="900"></p>
+
+The same idea as text:
+
 ```console
 $ kinet run 'npm install && npm run build && npm test'
 → kinet  3 steps  ·  ~/app  ·  id 20261210-1432-k7q2
