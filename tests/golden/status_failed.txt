@@ -1,0 +1,7 @@
+workflow 20241210-1432-k7q2  ·  failed  ·  ~/app  ·  2024-12-10 14:33
+
+✓ 1  npm install    41.2s
+✗ 2  npm run build  exit 2  12.8s
+○ 3  npm test
+
+Next: sfl continue

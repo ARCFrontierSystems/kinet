@@ -15,6 +15,7 @@ import json
 import os
 import secrets
 import string
+import time
 from dataclasses import dataclass, field, fields
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -197,6 +198,8 @@ class Workflow:
     state: str = "running"
     created_at: str = ""
     updated_at: str = ""
+    # Precise creation time, so two workflows started in the same second sort right.
+    created_ts: float = 0.0
     shell: str = "/bin/sh"
     source: Optional[str] = None
     env: Dict[str, str] = field(default_factory=dict)
@@ -222,7 +225,7 @@ class Workflow:
         if source is not None and any(s.secret_env for s in steps):
             source = " && ".join(s.cmd for s in steps)  # never keep a secret in the source either
         return cls(
-            id=new_id(), cwd=cwd, steps=steps, created_at=now, updated_at=now,
+            id=new_id(), cwd=cwd, steps=steps, created_at=now, updated_at=now, created_ts=time.time(),
             source=source, context=context.git_context(cwd),
         )
 
@@ -494,7 +497,7 @@ def load_all() -> List[Workflow]:
             out.append(load(wf_id))
         except SflError:
             continue
-    out.sort(key=lambda w: (w.created_at, w.id), reverse=True)
+    out.sort(key=lambda w: (w.created_at, w.created_ts, w.id), reverse=True)
     return out
 
 
