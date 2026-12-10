@@ -1,26 +1,52 @@
 """Run steps one at a time, saving state before and after each.
 
 Each step runs as `/bin/sh -c <cmd>` in a new session, so a signal can be
-sent to its whole process group. Superfluid catches SIGINT, SIGTERM and SIGHUP,
-forwards them to the running step, waits up to 5 seconds, then kills it. An
-interrupted step is never marked done, whatever its exit code.
+sent to its whole process group.
+
+Output: in a terminal the step runs on a pseudo-terminal of its own, so
+colors, progress bars and prompts behave normally while every byte is also
+written to logs/<id>/<n>.log. Your keystrokes are forwarded to it, and
+Ctrl+C stops it. Otherwise (pipes, --json, detached) its output goes to our
+stderr and the log, and its stdin is /dev/null so a hidden prompt fails at
+once instead of hanging.
+
+Superfluid catches SIGINT, SIGTERM and SIGHUP, forwards them to the running
+step, waits up to 5 seconds, then kills it. An interrupted step is never
+marked done, whatever its exit code. A step with no output for --stall, or
+running longer than --timeout, is stopped and marked stalled.
 """
 
 from __future__ import annotations
 
+import errno
+import fcntl
 import os
+import re
+import select
 import signal
+import struct
 import subprocess
 import sys
 import time
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Tuple
+from typing import BinaryIO, Dict, List, Optional, Tuple
+
+try:
+    import termios
+    import tty
+except ImportError:  # pragma: no cover
+    termios = None  # type: ignore
+    tty = None  # type: ignore
 
 from . import context, parser, state
 from .state import Step, Workflow
 
 SHELL = "/bin/sh"
 KILL_GRACE_S = 5.0
+TAIL_LINES = 40
+TAIL_BYTES = 64 * 1024
+PROGRESS_SAVE_S = 5.0
+DRAIN_S = 0.2
 HANDLED_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 INTERRUPT_EXIT = {signal.SIGINT: 130, signal.SIGTERM: 143, signal.SIGHUP: 129}
 SIGNAL_NOTE = {
@@ -28,6 +54,33 @@ SIGNAL_NOTE = {
     signal.SIGTERM: "interrupted (SIGTERM)",
     signal.SIGHUP: "interrupted (terminal closed)",
 }
+STALL_EXIT = 6
+PAUSE_EXIT = 1
+
+_ANSI_RE = re.compile(rb"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]")
+
+
+def clean_text(data: bytes) -> List[str]:
+    """Bytes of terminal output -> plain lines (escapes removed, \\r overwrites)."""
+    text = _ANSI_RE.sub(b"", data).decode("utf-8", "replace")
+    lines = []
+    for line in text.replace("\r\n", "\n").split("\n"):
+        if "\r" in line:
+            parts = [p for p in line.split("\r") if p]
+            line = parts[-1] if parts else ""
+        lines.append(line.rstrip())
+    while lines and not lines[-1]:
+        lines.pop()
+    return lines
+
+
+def fmt_limit(seconds: float) -> str:
+    seconds = int(round(seconds))
+    if seconds % 3600 == 0 and seconds >= 3600:
+        return f"{seconds // 3600}h"
+    if seconds % 60 == 0 and seconds >= 60:
+        return f"{seconds // 60}m"
+    return f"{seconds}s"
 
 
 class UI:
@@ -37,6 +90,9 @@ class UI:
         pass
 
     def step_start(self, wf: Workflow, step: Step) -> None:
+        pass
+
+    def output(self, wf: Workflow, step: Step, chunk: bytes) -> None:
         pass
 
     def step_end(self, wf: Workflow, step: Step) -> None:
@@ -59,6 +115,8 @@ class Outcome:
     signal: Optional[int] = None
     warnings: List[Dict[str, str]] = field(default_factory=list)
     refused_step: Optional[int] = None  # a run-once step that was not started again
+    paused: bool = False
+    stalled_step: Optional[int] = None
 
 
 def _killpg(pgid: int, sig: int) -> None:
@@ -78,14 +136,14 @@ class _Signals:
 
     def install(self) -> None:
         for sig in HANDLED_SIGNALS:
-            self._old[sig] = signal.signal(sig, self._handle)
+            self._old[sig] = signal.signal(sig, self.handle)
 
     def restore(self) -> None:
         for sig, old in self._old.items():
             signal.signal(sig, old)  # type: ignore[arg-type]
         self._old.clear()
 
-    def _handle(self, signum, frame) -> None:
+    def handle(self, signum, frame=None) -> None:
         self.count += 1
         if self.received is None:
             self.received = signum
@@ -95,20 +153,41 @@ class _Signals:
             _killpg(self.child_pgid, signal.SIGKILL if self.count > 1 else signum)
 
 
+def _make_controlling_tty() -> None:  # runs in the child, after setsid
+    fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+
+
+def _copy_winsize(src_fd: int, dst_fd: int) -> None:
+    try:
+        size = fcntl.ioctl(src_fd, termios.TIOCGWINSZ, struct.pack("HHHH", 0, 0, 0, 0))
+        fcntl.ioctl(dst_fd, termios.TIOCSWINSZ, size)
+    except OSError:
+        pass
+
+
 class Engine:
-    def __init__(self, wf: Workflow, ui: Optional[UI] = None, json_mode: bool = False):
+    def __init__(self, wf: Workflow, ui: Optional[UI] = None, json_mode: bool = False,
+                 terminal: Optional[bool] = None, echo: bool = True, detached: bool = False):
         self.wf = wf
         self.ui = ui or UI()
         self.json_mode = json_mode
+        self.detached = detached
+        self.echo = echo
+        if terminal is None:
+            terminal = not json_mode and not detached and _isatty(sys.stdout) and termios is not None
+        self.terminal = terminal
         self.sig = _Signals()
         self.cwd = wf.cwd
         self.env: Dict[str, str] = dict(os.environ)
         self.warnings: List[Dict[str, str]] = []
+        self.stopped_for: Optional[str] = None  # "stall" or "timeout" for the current step
 
     # ------------------------------------------------------------------
 
-    def _warn(self, code: str, message: str) -> None:
-        self.warnings.append({"code": code, "message": message})
+    def _warn(self, code: str, message: str, **extra) -> None:
+        w = {"code": code, "message": message}
+        w.update(extra)
+        self.warnings.append(w)
         self.ui.warning(code, message)
 
     def _apply_effects(self, step: Step) -> None:
@@ -125,37 +204,29 @@ class Engine:
                     f"secret. Export it in your shell before continuing, or rerun step {step.n}.",
                 )
 
-    def _spawn_and_wait(self, argv: List[str], capture: bool = False, step: Optional[Step] = None) -> Tuple[int, bytes]:
-        if capture:
-            stdout = subprocess.PIPE
-        elif self.json_mode:
-            stdout = sys.stderr.fileno()  # keep our stdout clean for JSON
-        else:
-            stdout = None
+    def _pause_requested(self) -> bool:
+        return os.path.exists(state.pause_path(self.wf.id))
+
+    # Built-in steps -----------------------------------------------------
+
+    def _run_quiet(self, argv: List[str]) -> Tuple[int, bytes]:
+        """Run a short helper command, capturing stdout (used for cd/export)."""
         sys.stdout.flush()
         sys.stderr.flush()
-        proc = subprocess.Popen(argv, cwd=self.cwd, env=self.env, stdout=stdout, start_new_session=True)
+        proc = subprocess.Popen(argv, cwd=self.cwd, env=self.env, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, start_new_session=True)
         self.sig.child_pgid = proc.pid
-        if self.sig.received is not None:  # arrived while starting
+        if self.sig.received is not None:
             _killpg(proc.pid, self.sig.received)
-        if step is not None:
-            step.pid = proc.pid
-            state.save(self.wf)
         out = b""
-        killed = False
         while True:
             try:
                 o, _ = proc.communicate(timeout=0.1)
                 out = o or b""
                 break
             except subprocess.TimeoutExpired:
-                if (
-                    self.sig.received is not None
-                    and not killed
-                    and time.monotonic() - self.sig.received_at > KILL_GRACE_S
-                ):
+                if self.sig.received is not None and time.monotonic() - self.sig.received_at > KILL_GRACE_S:
                     _killpg(proc.pid, signal.SIGKILL)
-                    killed = True
         self.sig.child_pgid = None
         return proc.returncode, out
 
@@ -163,7 +234,7 @@ class Engine:
         """Evaluate cd/export with the real shell so quoting and $VARS behave."""
         cmd = step.run_cmd or step.cmd
         if b.kind == "cd":
-            rc, out = self._spawn_and_wait([SHELL, "-c", f"{cmd} >/dev/null && pwd"], capture=True)
+            rc, out = self._run_quiet([SHELL, "-c", f"{cmd} >/dev/null && pwd"])
             if rc == 0:
                 path = out.decode("utf-8", "surrogateescape").rstrip("\n")
                 step.set_cwd = path
@@ -181,7 +252,7 @@ class Engine:
                 )
                 return 1
         script = cmd + " && printf '%s\\0' " + " ".join(f'"${{{n}-}}"' for n in b.names)
-        rc, out = self._spawn_and_wait([SHELL, "-c", script], capture=True)
+        rc, out = self._run_quiet([SHELL, "-c", script])
         if rc != 0:
             return rc
         values = out.decode("utf-8", "surrogateescape").split("\0")[: len(b.names)]
@@ -206,32 +277,191 @@ class Engine:
         step.unsaved_env = unsaved or None
         return 0
 
+    # Normal steps -------------------------------------------------------
+
+    def _run_captured(self, step: Step, cmd: str) -> Tuple[int, bytes]:
+        """Run one step, copying its output to the screen and its log.
+
+        Returns (exit status, the last bytes of output).
+        """
+        if not step.log:
+            step.log = state.new_log_path(self.wf.id, step.n)
+        log = state.open_private(step.log, "ab")
+        log.write(f"=== step {step.n} · attempt {step.attempts} · {step.started_at} · $ {cmd}\n".encode("utf-8"))
+        log.flush()
+
+        sys.stdout.flush()
+        sys.stderr.flush()
+        stdin_fd: Optional[int] = None
+        saved_tty = None
+        master: Optional[int] = None
+        old_winch = None
+        sink: Optional[BinaryIO]
+        if self.terminal:
+            master, slave = os.openpty()
+            _copy_winsize(sys.stdout.fileno(), slave)
+            proc = subprocess.Popen([SHELL, "-c", cmd], cwd=self.cwd, env=self.env, stdin=slave, stdout=slave,
+                                    stderr=slave, start_new_session=True, preexec_fn=_make_controlling_tty)
+            os.close(slave)
+            out_fd = master
+            sink = sys.stdout.buffer
+            if _isatty(sys.stdin):
+                stdin_fd = sys.stdin.fileno()
+                saved_tty = termios.tcgetattr(stdin_fd)
+                tty.setraw(stdin_fd, termios.TCSANOW)  # keep anything typed ahead
+            elif not _closed(sys.stdin):
+                stdin_fd = sys.stdin.fileno()
+
+            def on_winch(signum, frame):
+                _copy_winsize(sys.stdout.fileno(), master)
+            old_winch = signal.signal(signal.SIGWINCH, on_winch)
+        else:
+            r, w = os.pipe()
+            proc = subprocess.Popen([SHELL, "-c", cmd], cwd=self.cwd, env=self.env, stdin=subprocess.DEVNULL,
+                                    stdout=w, stderr=w, start_new_session=True)
+            os.close(w)
+            out_fd = r
+            sink = sys.stderr.buffer if self.echo else None
+
+        self.sig.child_pgid = proc.pid
+        if self.sig.received is not None:  # arrived while starting
+            _killpg(proc.pid, self.sig.received)
+        step.pid = proc.pid
+        state.save(self.wf)
+
+        limits = self.wf.limits or {}
+        stall_s = limits.get("stall_s")
+        timeout_s = limits.get("timeout_s")
+        start = last_activity = last_save = time.monotonic()
+        tail = b""
+        stop_at: Optional[float] = None  # when we began stopping it (stall/timeout)
+        killed = False
+        exited_at: Optional[float] = None
+        try:
+            while True:
+                now = time.monotonic()
+                fds = [out_fd] + ([stdin_fd] if stdin_fd is not None else [])
+                try:
+                    ready, _, _ = select.select(fds, [], [], 0.1)
+                except InterruptedError:
+                    ready = []
+                except (OSError, ValueError):
+                    ready = [out_fd]
+                if out_fd in ready:
+                    try:
+                        data = os.read(out_fd, 65536)
+                    except OSError as e:
+                        if e.errno not in (errno.EIO, errno.EBADF):
+                            raise
+                        data = b""
+                    if not data:
+                        break  # output closed
+                    if sink is not None:
+                        try:
+                            sink.write(data)
+                            sink.flush()
+                        except (OSError, ValueError):
+                            sink = None
+                    log.write(data)
+                    tail = (tail + data)[-TAIL_BYTES:]
+                    last_activity = time.monotonic()
+                    self.ui.output(self.wf, step, data)
+                if stdin_fd is not None and stdin_fd in ready:
+                    try:
+                        data = os.read(stdin_fd, 1024)
+                    except OSError:
+                        data = b""
+                    if not data:
+                        stdin_fd = None
+                        if master is not None:
+                            try:
+                                os.write(master, b"\x04")  # end of input
+                            except OSError:
+                                pass
+                    else:
+                        if b"\x03" in data:
+                            self.sig.handle(signal.SIGINT)  # Ctrl+C stops the step
+                        data = data.replace(b"\x03", b"").replace(b"\x1a", b"")
+                        if data and master is not None:
+                            try:
+                                os.write(master, data)
+                            except OSError:
+                                pass
+                        last_activity = time.monotonic()
+
+                now = time.monotonic()
+                if proc.poll() is not None:
+                    # Children left in the background can keep the output open; stop
+                    # reading shortly after the step itself has exited.
+                    if exited_at is None:
+                        exited_at = now
+                    elif now - exited_at > DRAIN_S:
+                        break
+                    continue
+                if stop_at is None and self.sig.received is None:
+                    if timeout_s and now - start > timeout_s:
+                        self.stopped_for = "timeout"
+                    elif stall_s and now - last_activity > stall_s:
+                        self.stopped_for = "stall"
+                    if self.stopped_for:
+                        stop_at = now
+                        _killpg(proc.pid, signal.SIGTERM)
+                if not killed:
+                    began = stop_at if stop_at is not None else (
+                        self.sig.received_at if self.sig.received is not None else None)
+                    if began is not None and now - began > KILL_GRACE_S:
+                        _killpg(proc.pid, signal.SIGKILL)
+                        killed = True
+                if now - last_save > PROGRESS_SAVE_S:
+                    step.last_output_at = _iso_ago(time.monotonic() - last_activity)
+                    state.save(self.wf)
+                    last_save = now
+            rc = proc.wait()
+            if sink is not None and tail and not tail.endswith((b"\n", b"\r")):
+                try:  # the step left the cursor mid-line (e.g. a prompt): end that line
+                    sink.write(b"\r\n" if self.terminal else b"\n")
+                    sink.flush()
+                except (OSError, ValueError):
+                    pass
+        finally:
+            self.sig.child_pgid = None
+            if saved_tty is not None:
+                termios.tcsetattr(stdin_fd if stdin_fd is not None else sys.stdin.fileno(), termios.TCSADRAIN,
+                                  saved_tty)
+            if old_winch is not None:
+                signal.signal(signal.SIGWINCH, old_winch)
+            os.close(out_fd)
+            log.close()
+        return rc, tail
+
+    # ------------------------------------------------------------------
+
     def _run_step(self, step: Step) -> None:
         wf = self.wf
         b = parser.builtin(step.cmd)
         step.status = "running"
         step.started_at = state.now_iso()
-        step.finished_at = None
-        step.duration_s = None
-        step.exit = None
-        step.note = None
-        step.pid = None
-        step.set_cwd = step.set_env = step.unsaved_env = None
+        for name in ("finished_at", "duration_s", "exit", "note", "pid", "stderr_tail", "last_output_at",
+                     "set_cwd", "set_env", "unsaved_env"):
+            setattr(step, name, None)
         step.attempts += 1
         step.allow_rerun = False  # an approval covers one start
         step.boot_id = context.boot_id()
         if step.once:
             step.started_once = True
             step.force_once = False  # an override allows exactly one more start
-        wf.state = "running"
+        wf.state = "detached" if self.detached else "running"
         wf.runner["pid"] = os.getpid()
+        wf.runner["detached"] = self.detached
         state.save(wf)
         self.ui.step_start(wf, step)
 
+        self.stopped_for = None
+        tail = b""
         t0 = time.monotonic()
         try:
             if b is None:
-                rc, _ = self._spawn_and_wait([SHELL, "-c", step.cmd], step=step)
+                rc, tail = self._run_captured(step, step.run_cmd or step.cmd)
             else:
                 rc = self._run_builtin(step, b)
         except OSError as e:
@@ -241,12 +471,24 @@ class Engine:
         step.duration_s = round(time.monotonic() - t0, 1)
         step.finished_at = state.now_iso()
         step.pid = None
+        if tail:
+            lines = clean_text(tail)[-TAIL_LINES:]
+            step.stderr_tail = "\n".join(lines) or None
 
+        limits = wf.limits or {}
         if self.sig.received is not None:
             # Hard rule: an interrupted step is never done, whatever it returned.
             step.status = "interrupted"
             step.exit = rc if rc >= 0 else None
             step.note = SIGNAL_NOTE.get(self.sig.received, "interrupted")
+        elif self.stopped_for is not None:
+            step.status = "stalled"
+            step.exit = rc if rc >= 0 else None
+            if self.stopped_for == "timeout":
+                step.note = f"timed out after {fmt_limit(limits.get('timeout_s') or 0)}"
+            else:
+                step.note = f"no output for {fmt_limit(limits.get('stall_s') or 0)}"
+            self._warn("stalled", f"Step {step.n} was stopped: {step.note}.", step=step.n)
         elif rc == 0:
             step.status = "done"
             step.exit = 0
@@ -285,9 +527,15 @@ class Engine:
         """
         wf = self.wf
         t0 = time.monotonic()
+        try:
+            os.unlink(state.pause_path(wf.id))  # an old request must not stop this run
+        except OSError:
+            pass
+        wf.runner["started_at"] = state.now_iso()
         saved_steps = [s for s in wf.steps if s.status == "done"]
         ran: List[int] = []
         refused: Optional[Step] = None
+        paused = False
         self.sig.install()
         try:
             for step in wf.steps:
@@ -300,6 +548,9 @@ class Engine:
                     continue
                 if self.sig.received is not None:
                     break
+                if ran and self._pause_requested():
+                    paused = True
+                    break
                 if step.once and step.started_once and not step.force_once:
                     refused = step  # hard rule: never start a run-once step twice
                     break
@@ -308,7 +559,7 @@ class Engine:
                 self._run_step(step)
                 while (
                     step.status == "failed" and step.n == retry_step and attempt < times
-                    and not step.once and self.sig.received is None
+                    and not step.once and self.sig.received is None and not self._pause_requested()
                 ):
                     attempt += 1
                     self.ui.retrying(wf, step, attempt, times, delay)
@@ -319,12 +570,20 @@ class Engine:
                     break
         finally:
             self.sig.restore()
+            try:
+                os.unlink(state.pause_path(wf.id))
+            except OSError:
+                pass
 
         time_saved = round(sum((s.duration_s or 0.0 for s in saved_steps), 0.0), 1)
         problem = wf.problem_step()
+        stalled = problem.n if problem is not None and problem.status == "stalled" else None
         if self.sig.received is not None:
             wf.state = "interrupted"
             exit_code = INTERRUPT_EXIT.get(self.sig.received, 130)
+        elif paused:
+            wf.state = "paused"
+            exit_code = PAUSE_EXIT
         elif refused is not None:
             wf.state = {"interrupted": "interrupted", "failed": "failed", "stalled": "failed"}.get(
                 refused.status, "paused")
@@ -335,7 +594,7 @@ class Engine:
             })
         elif problem is not None:
             wf.state = "failed"
-            exit_code = problem.exit if problem.exit else 1
+            exit_code = STALL_EXIT if stalled else (problem.exit if problem.exit else 1)
         elif wf.resume_step() is None:
             wf.state = "finished"
             exit_code = 0
@@ -358,4 +617,28 @@ class Engine:
             signal=self.sig.received,
             warnings=self.warnings,
             refused_step=refused.n if refused is not None else None,
+            paused=paused,
+            stalled_step=stalled,
         )
+
+
+def _isatty(stream) -> bool:
+    try:
+        return stream.isatty()
+    except (AttributeError, ValueError):
+        return False
+
+
+def _closed(stream) -> bool:
+    try:
+        stream.fileno()
+        return False
+    except (AttributeError, ValueError, OSError):
+        return True
+
+
+def _iso_ago(seconds: float) -> str:
+    import datetime as _dt
+
+    when = _dt.datetime.now(_dt.timezone.utc) - _dt.timedelta(seconds=max(0.0, seconds))
+    return when.strftime("%Y-%m-%dT%H:%M:%SZ")

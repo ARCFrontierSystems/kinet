@@ -31,6 +31,7 @@ SCHEMA = 1
 STEP_STATES = ("pending", "running", "done", "failed", "interrupted", "stalled", "skipped")
 WORKFLOW_STATES = ("running", "detached", "failed", "interrupted", "paused", "finished", "abandoned")
 CLOSED_STATES = ("finished", "abandoned")
+DEFAULT_STALL_S = 600.0
 FILE_MODE = 0o600
 DIR_MODE = 0o700
 
@@ -97,6 +98,36 @@ def workflow_path(wf_id: str) -> str:
 
 def lock_path(wf_id: str) -> str:
     return os.path.join(workflows_dir(), wf_id + ".lock")
+
+
+def pause_path(wf_id: str) -> str:
+    return os.path.join(workflows_dir(), wf_id + ".pause")
+
+
+def logs_dir(wf_id: str, create: bool = False) -> str:
+    path = os.path.join(state_home(), "logs", wf_id)
+    if create:
+        _ensure_dir(state_home())
+        _ensure_dir(os.path.join(state_home(), "logs"))
+        _ensure_dir(path)
+    return path
+
+
+def new_log_path(wf_id: str, n: int) -> str:
+    """logs/<id>/<n>.log, or <n>.2.log etc. if steps were renumbered."""
+    d = logs_dir(wf_id, create=True)
+    path = os.path.join(d, f"{n}.log")
+    k = 2
+    while os.path.exists(path):
+        path = os.path.join(d, f"{n}.{k}.log")
+        k += 1
+    return path
+
+
+def open_private(path: str, mode: str = "ab"):
+    """Open a file created with mode 600."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | (os.O_APPEND if "a" in mode else os.O_TRUNC), FILE_MODE)
+    return os.fdopen(fd, mode)
 
 
 # ---------------------------------------------------------------------------
@@ -173,6 +204,8 @@ class Step:
     allow_rerun: bool = False
     note: Optional[str] = None
     stderr_tail: Optional[str] = None
+    log: Optional[str] = None  # this step's output log (kept across attempts)
+    last_output_at: Optional[str] = None  # refreshed every few seconds while running
     context: Optional[Dict[str, str]] = None
     # Effects of built-in steps, replayed when a workflow resumes.
     set_cwd: Optional[str] = None
@@ -215,6 +248,8 @@ class Workflow:
     env_unsaved: List[str] = field(default_factory=list)
     context: Dict[str, str] = field(default_factory=dict)
     runner: Dict[str, Any] = field(default_factory=lambda: {"pid": None, "detached": False})
+    # Per-step limits in seconds; None means no limit. Set by --stall/--timeout.
+    limits: Dict[str, Optional[float]] = field(default_factory=lambda: {"stall_s": DEFAULT_STALL_S, "timeout_s": None})
     edits: List[Dict[str, Any]] = field(default_factory=list)
     extra: Dict[str, Any] = field(default_factory=dict)
     # Not saved: problems noticed while loading (e.g. recovered from backup).
@@ -288,7 +323,7 @@ class Workflow:
 # Repairs. Each edit appends to wf.edits with enough data to reverse it.
 
 RUN_FIELDS = ("exit", "started_at", "finished_at", "duration_s", "pid", "boot_id", "note",
-              "stderr_tail", "context", "set_cwd", "set_env", "unsaved_env")
+              "stderr_tail", "last_output_at", "context", "set_cwd", "set_env", "unsaved_env")
 
 
 def get_step(wf: Workflow, n: int) -> Step:
@@ -494,6 +529,12 @@ class WorkflowLock:
         self.fd = fd
         return self
 
+    def hand_over(self) -> None:
+        """Close our copy without unlocking: a forked child keeps holding it."""
+        if self.fd is not None:
+            os.close(self.fd)
+            self.fd = None
+
     def release(self) -> None:
         if self.fd is not None:
             try:
@@ -507,6 +548,30 @@ class WorkflowLock:
 
     def __exit__(self, *exc) -> None:
         self.release()
+
+
+def is_locked(wf_id: str) -> bool:
+    """True if some process is running this workflow right now."""
+    probe = WorkflowLock(wf_id)
+    try:
+        probe.acquire()
+    except LockedError:
+        return True
+    probe.release()
+    return False
+
+
+def remove_workflow(wf_id: str) -> None:
+    """Delete a workflow's state files and logs (used by `sfl clean`)."""
+    import shutil
+
+    base = workflow_path(wf_id)
+    for path in (base, base + ".bak", base + ".tmp", base + ".bak.tmp", lock_path(wf_id), pause_path(wf_id)):
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+    shutil.rmtree(logs_dir(wf_id), ignore_errors=True)
 
 
 def lock_holder(wf_id: str) -> Optional[int]:

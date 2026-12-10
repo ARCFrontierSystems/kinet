@@ -98,6 +98,12 @@ def _shared() -> argparse.ArgumentParser:
     return p
 
 
+def _limit_flags(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--stall", metavar="DURATION",
+                   help="stop a step after this long with no output (default 10m; 'off' to disable)")
+    p.add_argument("--timeout", metavar="DURATION", help="stop a step after this long in total (default: none)")
+
+
 def _repair_flags(p: argparse.ArgumentParser, no_run: bool = True) -> None:
     if no_run:
         p.add_argument("--no-run", action="store_true", help="make the change but don't continue")
@@ -132,10 +138,13 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("-o", "--once", dest="steps", action=_StepAction, const=True, metavar="CMD",
                      help="add a run-once step: never started a second time")
     run.add_argument("--dry-run", action="store_true", help="show the parsed steps and run nothing")
+    run.add_argument("--detach", action="store_true", help="run in the background; safe to close the terminal")
+    _limit_flags(run)
 
-    add("continue", ["resume", "go"], "resume from the first step not done",
-        "Resume from the first step that is not done or skipped.",
-        "examples:\n  sfl continue\n  sfl continue --id 20261210-1432-k7q2\n", cmd_continue)
+    cont = add("continue", ["resume", "go"], "resume from the first step not done",
+               "Resume from the first step that is not done or skipped.",
+               "examples:\n  sfl continue\n  sfl continue --id 20261210-1432-k7q2\n", cmd_continue)
+    _limit_flags(cont)
 
     retry = add("retry", ["again"], "run the failed step again, then continue",
                 "Run the failed step (or step N) again, then continue. Retries more than once only if asked.",
@@ -144,11 +153,13 @@ def build_parser() -> argparse.ArgumentParser:
     retry.add_argument("--times", type=int, default=1, metavar="K", help="try up to K times (default 1)")
     retry.add_argument("--delay", default=None, metavar="DURATION", help="wait between tries, e.g. 10s, 2m")
     _repair_flags(retry)
+    _limit_flags(retry)
 
     skip = add("skip", [], "skip a step, then continue", "Mark the failed step (or step N) skipped, then continue.",
                "examples:\n  sfl skip\n  sfl skip 3 --no-run\n", cmd_skip)
     skip.add_argument("step", nargs="?", type=int, metavar="N")
     _repair_flags(skip)
+    _limit_flags(skip)
 
     replace = add("replace", ["fix", "edit"], "change a step's command, then continue",
                   "Swap the failed step's (or step N's) command, then continue. "
@@ -157,6 +168,7 @@ def build_parser() -> argparse.ArgumentParser:
                   cmd_replace)
     replace.add_argument("words", nargs="*", metavar="[N] ['CMD']")
     _repair_flags(replace)
+    _limit_flags(replace)
 
     insert = add("insert", ["add"], "add a step, then continue", "Add a step before or after step N, then continue.",
                  "examples:\n  sfl insert --before 2 'npm ci'\n  sfl insert --after 3 'npm run lint'\n", cmd_insert)
@@ -165,6 +177,7 @@ def build_parser() -> argparse.ArgumentParser:
     where.add_argument("--before", type=int, metavar="N")
     where.add_argument("--after", type=int, metavar="N")
     _repair_flags(insert)
+    _limit_flags(insert)
 
     rerun = add("rerun", ["invalidate"], "mark step N and later steps to run again",
                 "Mark step N and every later step pending, so `sfl continue` runs them again.",
@@ -179,6 +192,22 @@ def build_parser() -> argparse.ArgumentParser:
 
     add("status", ["st"], "show every step", "Show every step: state, duration, failure and what to do next.",
         "examples:\n  sfl status\n  sfl status --json\n", cmd_status)
+    log = add("log", [], "print a step's saved output", "Print the saved output of step N (default: the step "
+              "running now, else the one that failed).", "examples:\n  sfl log\n  sfl log 2\n", cmd_log)
+    log.add_argument("step", nargs="?", type=int, metavar="N")
+    add("pause", ["stop"], "stop a running workflow after its current step",
+        "Ask a running workflow, from any terminal, to stop after the step it is running.",
+        "examples:\n  sfl pause\n  sfl pause --id 20261210-1610-p4c1\n", cmd_pause)
+    add("abandon", [], "close the workflow without running more",
+        "Close the current workflow. It stays in history but will not run again.",
+        "examples:\n  sfl abandon\n", cmd_abandon)
+    clean = add("clean", [], "delete old finished and abandoned workflows",
+                "Delete the saved state and logs of finished or abandoned workflows not changed for a while.",
+                "examples:\n  sfl clean\n  sfl clean --older-than 7d --dry-run\n", cmd_clean)
+    clean.add_argument("--older-than", default="30d", metavar="DURATION", help="default 30d")
+    clean.add_argument("--dry-run", action="store_true", help="list what would be deleted")
+    add("doctor", [], "check the installation", "Check the install, state folder, permissions, stale locks "
+        "and Python version.", "examples:\n  sfl doctor\n", cmd_doctor)
     add("history", ["ls"], "recent workflows", "List recent workflows, newest first.",
         "examples:\n  sfl history\n", cmd_history)
     return p
@@ -198,29 +227,41 @@ def _styles():
     return Style(sys.stdout), Style(sys.stderr)
 
 
-_DURATION_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*(s|m|h)?\s*$", re.IGNORECASE)
+_DURATION_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*(s|m|h|d)?\s*$", re.IGNORECASE)
 
 
 def parse_duration(text: str) -> float:
-    """'30s', '10m', '1h' or plain seconds."""
+    """'30s', '10m', '1h', '30d' or plain seconds. 'off' or 'none' mean 0."""
     from .state import SflError
 
+    if (text or "").strip().lower() in ("off", "none", "no"):
+        return 0.0
     m = _DURATION_RE.match(text or "")
     if not m:
         raise SflError("usage_error", f"Can't read the duration {text!r}.", 2, "Use for example 30s, 10m or 1h.")
-    return float(m.group(1)) * {"s": 1, "m": 60, "h": 3600}[(m.group(2) or "s").lower()]
+    return float(m.group(1)) * {"s": 1, "m": 60, "h": 3600, "d": 86400}[(m.group(2) or "s").lower()]
+
+
+def _apply_limits(args, wf) -> None:
+    """--stall/--timeout given now are saved with the workflow for later resumes."""
+    for flag, key in (("stall", "stall_s"), ("timeout", "timeout_s")):
+        value = getattr(args, flag, None)
+        if value is not None:
+            seconds = parse_duration(value)
+            wf.limits[key] = seconds or None
 
 
 def _no_workflow_error(cwd: str):
-    from .context import short_path
-    from .state import SflError
+    from . import state
+    from .context import same_dir, short_path
+    from .render import when_relative
 
-    return SflError(
-        "no_workflow",
-        f"No workflow waiting in {short_path(cwd)}.",
-        3,
-        "Start one:  sfl run 'npm install && npm test'\nPast runs:  sfl history",
-    )
+    hint = "Start one:  sfl run 'npm install && npm test'\nPast runs:  sfl history"
+    last = next((w for w in state.load_all() if same_dir(w.cwd, cwd)), None)
+    if last is not None:
+        hint = (f"The last one here, {last.id}, {last.state} ({when_relative(last.updated_at)}).\n"
+                f"See it:     sfl status --id {last.id}\n") + hint
+    return state.SflError("no_workflow", f"No workflow waiting in {short_path(cwd)}.", 3, hint)
 
 
 def _resolve(args):
@@ -306,11 +347,13 @@ def _execute(args, command: str, wf, header_lines: List[str], explicit: bool, re
                         f"if that is wrong use: sfl rerun {stale[0]}"),
             "steps": stale,
         })
+    _apply_limits(args, wf)
+    engine = runner.Engine(wf, None, json_mode)
     if json_mode:
         ui: runner.UI = runner.UI()
     else:
         render.emit(header_lines)
-        ui = render.HumanUI(out_style, wf)
+        ui = render.HumanUI(out_style, wf, terminal=engine.terminal)
         if stale:
             countdown = menu.interactive() and not getattr(args, "yes", False)
             render.emit(render.stale_warning(out_style, stale, head_changed, hint, countdown))
@@ -321,7 +364,8 @@ def _execute(args, command: str, wf, header_lines: List[str], explicit: bool, re
                     render.emit(["", "Stopped before running anything.", f"Next: sfl continue{hint}"])
                     return 130
             render.emit([""])
-    outcome = runner.Engine(wf, ui, json_mode).run(retry_step=retry_step, times=times, delay=delay)
+    engine.ui = ui
+    outcome = engine.run(retry_step=retry_step, times=times, delay=delay)
     outcome.warnings[:0] = pre_warnings
     if json_mode:
         jsonout.emit(jsonout.run_result(command, wf, outcome, explicit_id=bool(hint)))
@@ -453,7 +497,10 @@ def cmd_run(args) -> int:
 
     previous = state.find_current(cwd)
     wf = state.Workflow.new(cwd, commands, source, once)
+    _apply_limits(args, wf)
     lock = state.WorkflowLock(wf.id).acquire()
+    if args.detach:
+        return _run_detached(args, wf, lock)
     try:
         state.save(wf)
         header = render.run_header(out_style, wf)
@@ -629,6 +676,269 @@ def cmd_undo(args) -> int:
         return {"lines": [render.undo_line(_styles()[0], entry)], "entry": entry}
 
     return _repair(args, "undo", edit, auto_continue=False)
+
+
+def _run_detached(args, wf, lock) -> int:
+    from . import detach, jsonout, render, runner, state
+
+    wf.state = "detached"
+    wf.runner = {"pid": None, "detached": True}
+    state.save(wf)
+
+    def background() -> int:
+        try:
+            outcome = runner.Engine(wf, runner.UI(), json_mode=False, terminal=False, echo=False,
+                                    detached=True).run()
+            print(f"finished with exit code {outcome.exit_code}; state {wf.state}", flush=True)
+            return outcome.exit_code
+        finally:
+            lock.release()
+
+    if not detach.start(wf.id, lock, background):
+        raise state.SflError("detach_failed", "The background runner did not start.", 1,
+                             f"Its log: {os.path.join(state.logs_dir(wf.id), 'runner.log')}")
+    if _json(args):
+        jsonout.emit(jsonout.envelope("run", True, state.load(wf.id), detached=True))
+    else:
+        render.emit(render.detached_header(_styles()[0], wf))
+    return 0
+
+
+def _pick_log_step(wf, n: Optional[int]):
+    from . import state
+
+    if n is not None:
+        return state.get_step(wf, n)
+    for want in (("running",), ("failed", "interrupted", "stalled")):
+        for s in wf.steps:
+            if s.status in want and s.log:
+                return s
+    logged = [s for s in wf.steps if s.log]
+    if not logged:
+        raise state.SflError("no_log", "No step of this workflow has saved output yet.", 1)
+    return max(logged, key=lambda s: s.finished_at or s.started_at or "")
+
+
+def cmd_log(args) -> int:
+    from . import jsonout, runner, state
+
+    wf_id, _ = _resolve(args)
+    wf = state.load(wf_id)
+    step = _pick_log_step(wf, args.step)
+    if not step.log or not os.path.exists(step.log):
+        raise state.SflError("no_log", f"Step {step.n} has no saved output yet.", 1,
+                             "Built-in cd/export steps and steps that have not run have none.")
+    with open(step.log, "rb") as f:
+        data = f.read()
+    if _json(args):
+        jsonout.emit({"superfluid": jsonout.SCHEMA, "ok": True, "command": "log", "step": step.n,
+                      "path": step.log, "text": "\n".join(runner.clean_text(data)), "warnings": [], "next": []})
+    else:
+        sys.stdout.flush()
+        sys.stdout.buffer.write(data)
+        sys.stdout.buffer.flush()
+    return 0
+
+
+def cmd_pause(args) -> int:
+    from . import jsonout, render, state
+
+    wf_id, explicit = _resolve(args)
+    wf = state.load(wf_id)
+    hint = _id_hint(wf, explicit)
+    running = state.is_locked(wf_id) and wf.state in ("running", "detached")
+    if running:
+        with state.open_private(state.pause_path(wf_id), "wb") as f:
+            f.write(state.now_iso().encode())
+    if _json(args):
+        jsonout.emit(jsonout.envelope("pause", True, wf, bool(hint), pause_requested=running))
+        return 0
+    current = wf.resume_step()
+    if running:
+        now = f" (step {current.n}, {render.one_line(current.cmd)})" if current else ""
+        render.emit([f"Asked workflow {wf.id} to pause after the step it is running{now}.", "",
+                     f"Next: sfl status{hint}" + _styles()[0].gray("   (to see when it has stopped)")])
+    else:
+        render.emit([f"Workflow {wf.id} isn't running, so there is nothing to pause.", "",
+                     f"Next: sfl continue{hint}" if not wf.closed else "Next: sfl history"])
+    return 0
+
+
+def cmd_abandon(args) -> int:
+    from . import jsonout, render, state
+
+    wf_id, explicit = _resolve(args)
+    try:
+        lock = state.WorkflowLock(wf_id).acquire()
+    except state.LockedError as e:
+        e.hint = "Pause it first with: sfl pause"
+        raise
+    try:
+        wf = state.load(wf_id, holding_lock=True)
+        wf.state = "abandoned"
+        state.save(wf)
+    finally:
+        lock.release()
+    if _json(args):
+        jsonout.emit(jsonout.envelope("abandon", True, wf))
+    else:
+        render.emit([f"Workflow {wf.id} abandoned. It stays in history but will not run again.", "",
+                     "Next: sfl run '...'" + _styles()[0].gray("   (start a new one)")])
+    return 0
+
+
+def cmd_clean(args) -> int:
+    import datetime as _dt
+    import shutil
+
+    from . import jsonout, render, state
+
+    age = parse_duration(args.older_than)
+    cutoff = _dt.datetime.now(_dt.timezone.utc) - _dt.timedelta(seconds=age)
+    old = []
+    for wf in state.load_all():
+        updated = state.parse_iso(wf.updated_at)
+        if wf.closed and updated is not None and updated <= cutoff and not state.is_locked(wf.id):
+            old.append(wf)
+    known = set(state.list_ids())
+    orphans = []
+    logs_root = os.path.join(state.state_home(), "logs")
+    if os.path.isdir(logs_root):
+        for name in os.listdir(logs_root):
+            path = os.path.join(logs_root, name)
+            if name not in known and os.path.isdir(path) and os.path.getmtime(path) <= cutoff.timestamp():
+                orphans.append(path)
+    if not args.dry_run:
+        for wf in old:
+            state.remove_workflow(wf.id)
+        for path in orphans:
+            shutil.rmtree(path, ignore_errors=True)
+    if _json(args):
+        jsonout.emit({"superfluid": jsonout.SCHEMA, "ok": True, "command": "clean", "dry_run": args.dry_run,
+                      "removed": [w.id for w in old], "orphan_logs": orphans, "warnings": [], "next": []})
+        return 0
+    style = _styles()[0]
+    if not old and not orphans:
+        render.emit([f"Nothing to clean: no finished or abandoned workflows older than {args.older_than}.", "",
+                     "Next: sfl history"])
+        return 0
+    verb = "Would delete" if args.dry_run else "Deleted"
+    lines = [f"{verb} {len(old)} workflow{'s' if len(old) != 1 else ''} finished or abandoned more than "
+             f"{args.older_than} ago" + (f", and {len(orphans)} leftover log folder{'s' if len(orphans) != 1 else ''}"
+                                         if orphans else "") + "."]
+    lines += [style.gray(f"  {w.id}  {w.state}  {render.short_path(w.cwd)}") for w in old]
+    lines += ["", "Next: the same command without --dry-run" if args.dry_run else "Next: sfl history"]
+    render.emit(lines)
+    return 0
+
+
+def cmd_doctor(args) -> int:
+    import platform
+    import shutil
+    import stat as _stat
+
+    from . import jsonout, render, state
+
+    checks = []
+
+    def check(status: str, name: str, detail: str) -> None:
+        checks.append({"status": status, "name": name, "detail": detail})
+
+    v = sys.version_info
+    check("ok" if v >= (3, 9) else "fail", "python", f"Python {v.major}.{v.minor}.{v.micro} at {sys.executable}")
+    system = platform.system()
+    check("ok" if system in ("Darwin", "Linux") else "fail", "platform", f"{system} ({platform.machine()})")
+    check("ok" if os.access("/bin/sh", os.X_OK) else "fail", "shell", "/bin/sh runs each step")
+
+    home = state.state_home()
+    if not os.path.exists(home):
+        check("ok", "state_folder", f"{home} (will be created on first run)")
+    else:
+        mode = _stat.S_IMODE(os.stat(home).st_mode)
+        probe = os.path.join(home, ".doctor-probe")
+        try:
+            with state.open_private(probe, "wb") as f:
+                f.write(b"ok")
+            os.unlink(probe)
+            writable = True
+        except OSError:
+            writable = False
+        if not writable:
+            check("fail", "state_folder", f"{home} is not writable")
+        elif mode & 0o077:
+            check("warn", "state_folder", f"{home} can be read by other users (mode {mode:o}); fix: chmod 700 '{home}'")
+        else:
+            check("ok", "state_folder", f"{home} (private)")
+        loose = []
+        for root, _, files in os.walk(home):
+            for name in files:
+                path = os.path.join(root, name)
+                try:
+                    if _stat.S_IMODE(os.stat(path).st_mode) & 0o077:
+                        loose.append(path)
+                except OSError:
+                    pass
+        if loose:
+            check("warn", "permissions", f"{len(loose)} file(s) readable by others, e.g. {loose[0]}; fix: chmod 600")
+        else:
+            check("ok", "permissions", "state files are private")
+
+    damaged, repaired, running = [], [], []
+    for wf_id in state.list_ids():
+        try:
+            with open(state.workflow_path(wf_id)) as f:
+                before = __import__("json").load(f).get("state")
+        except (OSError, ValueError):
+            before = None
+        try:
+            wf = state.load(wf_id)  # repairs runners that died (stale locks)
+        except state.SflError:
+            damaged.append(wf_id)
+            continue
+        if before in ("running", "detached") and wf.state == "interrupted":
+            repaired.append(wf_id)
+        elif wf.state in ("running", "detached"):
+            running.append(wf_id)
+    if damaged:
+        check("warn", "workflows", f"{len(damaged)} unreadable workflow file(s): {', '.join(damaged[:3])}")
+    if repaired:
+        check("warn", "stale_locks", f"marked {len(repaired)} workflow(s) whose runner had stopped as interrupted: "
+                                     f"{', '.join(repaired[:3])}")
+    else:
+        check("ok", "stale_locks", f"none ({len(running)} running now)")
+
+    for cmd in ("sfl", "superfluid"):
+        found = shutil.which(cmd)
+        if not found:
+            check("warn", cmd, f"'{cmd}' is not on PATH")
+            continue
+        try:
+            with open(found, "rb") as f:
+                ours = b"superfluid_cli" in f.read(4096)
+        except OSError:
+            ours = False
+        check("ok" if ours else "warn", cmd,
+              found if ours else f"{found} is first on PATH but does not look like Superfluid")
+    check("ok" if shutil.which("git") else "warn", "git",
+          "found (used to notice changed files)" if shutil.which("git") else "not found; staleness checks are off")
+    enc = (getattr(sys.stdout, "encoding", "") or "").lower()
+    check("ok" if "utf" in enc else "warn", "encoding", f"output encoding {enc or 'unknown'}"
+          + ("" if "utf" in enc else "; plain ASCII symbols will be used"))
+
+    failed = any(c["status"] == "fail" for c in checks)
+    if _json(args):
+        jsonout.emit({"superfluid": jsonout.SCHEMA, "ok": not failed, "command": "doctor", "checks": checks,
+                      "warnings": [], "next": []})
+    else:
+        style = _styles()[0]
+        mark = {"ok": style.green("✓" if style.unicode else "ok"), "warn": style.warn_mark(),
+                "fail": style.fail_mark()}
+        lines = [f"{mark[c['status']]} {c['name']:<13} {c['detail']}" for c in checks]
+        problems = sum(1 for c in checks if c["status"] != "ok")
+        lines += ["", "Everything looks fine." if not problems else
+                  f"{problems} thing{'s' if problems != 1 else ''} to look at (above)."]
+        render.emit(lines)
+    return 1 if failed else 0
 
 
 def cmd_status(args) -> int:

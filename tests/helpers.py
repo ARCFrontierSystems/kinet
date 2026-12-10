@@ -132,7 +132,7 @@ class TempHomeCase(unittest.TestCase):
 
     # Driving the CLI through a pseudo-terminal ------------------------------
 
-    def run_pty(self, *args, script=(), cwd=None, env=None, timeout=20):
+    def run_pty(self, *args, script=(), cwd=None, env=None, timeout=20, argv=None):
         """Run sfl on a pty. `script` is a list of (wait_for, send) byte pairs:
         when `wait_for` appears in the output, `send` is typed. Returns
         (exit_code, output text with escape codes removed)."""
@@ -140,7 +140,7 @@ class TempHomeCase(unittest.TestCase):
         import re
         import select
 
-        argv = self.argv(*args)
+        argv = argv or self.argv(*args)
         env = dict(env or self.env)
         cwd = cwd or self.work
         pid, fd = pty.fork()

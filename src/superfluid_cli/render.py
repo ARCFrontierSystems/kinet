@@ -204,13 +204,18 @@ def step_right(style: Style, step: Step, live: bool = False) -> str:
     if st == "skipped":
         return style.gray("skipped")
     if st == "stalled":
-        return style.amber("stalled")
+        return style.amber(f"stalled {style.dot} {step.note}" if step.note else "stalled")
     if st == "running" and not live:
+        now = _dt.datetime.now(_dt.timezone.utc)
         started = state.parse_iso(step.started_at)
-        if started:
-            elapsed = (_dt.datetime.now(_dt.timezone.utc) - started).total_seconds()
-            return f"running {fmt_duration(max(0.0, elapsed))}"
-        return "running"
+        if not started:
+            return "running"
+        text = fmt_duration(max(0.0, (now - started).total_seconds()))
+        last = state.parse_iso(step.last_output_at)
+        if last is not None:
+            quiet = (now - last).total_seconds()
+            text += ", still printing" if quiet < 15 else f", quiet for {fmt_rough(quiet)}"
+        return text
     return ""
 
 
@@ -237,13 +242,21 @@ class StepLines:
 class HumanUI(runner.UI):
     """Live progress while steps run (mockups 1, 2, 4)."""
 
-    def __init__(self, style: Style, wf: Workflow, out: Optional[TextIO] = None):
+    def __init__(self, style: Style, wf: Workflow, out: Optional[TextIO] = None, terminal: bool = False):
         self.style = style
         self.out = out or sys.stdout
         self.lines = StepLines(style, wf)
+        self.terminal = terminal  # step output shares our screen (pty mode)
+        self.printed = False
+        self.last_byte = b"\n"
 
     def _print(self, text: str) -> None:
         print(text, file=self.out, flush=True)
+
+    def output(self, wf: Workflow, step: Step, chunk: bytes) -> None:
+        if chunk:
+            self.printed = True
+            self.last_byte = chunk[-1:]
 
     def step_already(self, wf: Workflow, step: Step) -> None:
         if step.status == "skipped":
@@ -252,12 +265,20 @@ class HumanUI(runner.UI):
             self._print(self.lines.line(step, self.style.gray(f"done earlier {self.style.dot} not rerun")))
 
     def step_start(self, wf: Workflow, step: Step) -> None:
+        self.printed = False
+        self.last_byte = b"\n"
         self._print(self.lines.line(step))
 
     def step_end(self, wf: Workflow, step: Step) -> None:
+        if self.terminal and not self.printed and os.environ.get("TERM") != "dumb":
+            self.out.write("\x1b[1A\r\x1b[K")  # nothing printed: replace the ● line
         self._print(self.lines.line(step, step_right(self.style, step, live=True)))
+        for line in step_detail(self.style, step):
+            self._print(line)
 
     def warning(self, code: str, message: str) -> None:
+        if code == "stalled":
+            return  # the stalled step's own lines say it better
         self._print(f"{self.style.warn_mark()} {message}")
 
     def retrying(self, wf: Workflow, step: Step, attempt: int, times: int, delay: float) -> None:
@@ -268,6 +289,33 @@ class HumanUI(runner.UI):
 
 # ---------------------------------------------------------------------------
 # Screens. Each returns a list of lines.
+
+
+def step_detail(style: Style, step: Step) -> List[str]:
+    """Lines under a finished step: the last error line, or the stall explanation."""
+    tail = [x for x in (step.stderr_tail or "").split("\n") if x.strip()]
+    if step.status == "stalled":
+        if (step.note or "").startswith("timed out"):
+            return []
+        out = ["  It may be waiting for input. Last line printed:" if tail else
+               "  It may be waiting for input. It printed nothing."]
+        out += [f"    {tail[-1].strip()}"] if tail else []
+        return out
+    if step.status == "failed" and tail:
+        return [style.gray("  " + tail[-1])]
+    return []
+
+
+def detached_header(style: Style, wf: Workflow) -> List[str]:
+    """Mockup 17."""
+    d = style.dot
+    n = len(wf.steps)
+    lines = [f"{style.arrow} superfluid  {n} step{'s' if n != 1 else ''} {d} detached {d} id {wf.id}"]
+    width = len(str(n))
+    for s in wf.steps:
+        lines.append(style.gray(f"  {str(s.n).rjust(width)}  ") + one_line(s.cmd) + step_tags(style, s))
+    lines += ["  Safe to close this terminal. Check in with: sfl status"]
+    return lines
 
 
 def run_header(style: Style, wf: Workflow) -> List[str]:
@@ -351,10 +399,19 @@ def after_run(style: Style, wf: Workflow, outcome: runner.Outcome, id_hint: str 
         saved_txt = f" {steps_phrase(done_before, dash).capitalize()} {is_are} saved and will not rerun."
     else:
         saved_txt = ""
-    if wf.state == "interrupted":
+    if outcome.paused:
+        lines.append(f"Paused before step {stopped.n}.{saved_txt}" if stopped else "Paused.")
+        lines.append(_next("sfl continue", id_hint))
+    elif wf.state == "interrupted":
         where = f"at step {stopped.n}" if stopped else "between steps"
         lines.append(f"Interrupted {where}.{saved_txt}")
         lines.append(_next("sfl continue", id_hint))
+    elif stopped is not None and stopped.status == "stalled":
+        lines.append(f"Stopped step {stopped.n}.{saved_txt}")
+        if (stopped.note or "").startswith("timed out"):
+            lines.append(_next(f"sfl retry --timeout <longer>{id_hint}") + style.gray("   or change it:  sfl fix"))
+        else:
+            lines.append(_next(f"sfl fix{id_hint}") + style.gray("   (add a non-interactive flag such as --yes)"))
     else:
         lines.append(f"Stopped at step {stopped.n}.{saved_txt}" if stopped else "Stopped.")
         lines.append(_next("sfl continue", id_hint) + style.gray("   (after fixing the problem)"))
@@ -368,7 +425,11 @@ def status(style: Style, wf: Workflow, id_hint: str = "") -> List[str]:
     nxt = wf.resume_step()
     if wf.state in ("running", "detached") and nxt is not None:
         head.append(f"step {nxt.n} of {len(wf.steps)}")
-    head += [short_path(wf.cwd), when_clock(wf.updated_at)]
+        started = state.parse_iso(wf.runner.get("started_at"))
+        if started:
+            head.append(fmt_rough((_dt.datetime.now(_dt.timezone.utc) - started).total_seconds()))
+    else:
+        head += [short_path(wf.cwd), when_clock(wf.updated_at)]
     lines = warnings_lines(style, wf.warnings)
     lines.append(f"  {d}  ".join(head))
     lines.append("")
@@ -378,6 +439,9 @@ def status(style: Style, wf: Workflow, id_hint: str = "") -> List[str]:
         if s.once:
             right = (right + "  " if right else "") + style.gray("run once")
         lines.append(sl.line(s, right))
+        if s.status in ("failed", "interrupted") and s.stderr_tail:
+            last = [x for x in s.stderr_tail.split("\n") if x.strip()][-1:]
+            lines += [style.gray("  " + x) for x in last]
     lines.append("")
     if wf.state in ("running", "detached"):
         lines.append(_next("sfl status", id_hint) + style.gray("   (it is still running; check again later)"))
