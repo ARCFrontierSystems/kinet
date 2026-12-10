@@ -75,6 +75,14 @@ class Style:
         return "→" if self.unicode else "->"
 
     @property
+    def redo(self) -> str:
+        return "↻" if self.unicode else "~>"
+
+    @property
+    def undo_mark(self) -> str:
+        return "↺" if self.unicode else "<~"
+
+    @property
     def dash(self) -> str:
         return "–" if self.unicode else "-"
 
@@ -252,6 +260,11 @@ class HumanUI(runner.UI):
     def warning(self, code: str, message: str) -> None:
         self._print(f"{self.style.warn_mark()} {message}")
 
+    def retrying(self, wf: Workflow, step: Step, attempt: int, times: int, delay: float) -> None:
+        wait = f" in {fmt_duration(delay)}" if delay else ""
+        self._print(self.style.amber(self.style.redo) + f" step {step.n} failed; trying again{wait} "
+                    f"(attempt {attempt} of {times})")
+
 
 # ---------------------------------------------------------------------------
 # Screens. Each returns a list of lines.
@@ -264,20 +277,28 @@ def run_header(style: Style, wf: Workflow) -> List[str]:
     lines = [f"{style.arrow} superfluid  {n} step{'s' if n != 1 else ''}  {d}  {short_path(wf.cwd)}  {d}  id {wf.id}"]
     width = len(str(n))
     for s in wf.steps:
-        tag = style.gray("  (built-in)") if parser.builtin(s.cmd) else ""
-        lines.append(style.gray(f"  {str(s.n).rjust(width)}  ") + one_line(s.cmd) + tag)
+        lines.append(style.gray(f"  {str(s.n).rjust(width)}  ") + one_line(s.cmd) + step_tags(style, s))
     lines.append("")
     return lines
 
 
-def dry_run(style: Style, commands: List[str], cwd: str) -> List[str]:
+def step_tags(style: Style, step: Step) -> str:
+    tags = []
+    if parser.builtin(step.cmd):
+        tags.append("built-in")
+    if step.once:
+        tags.append("run once")
+    return style.gray("  (" + ", ".join(tags) + ")") if tags else ""
+
+
+def dry_run(style: Style, commands: List[str], cwd: str, once: Optional[List[bool]] = None) -> List[str]:
     d = style.dot
     n = len(commands)
+    once = once or [False] * n
     lines = [f"{style.arrow} superfluid  dry run  {d}  {n} step{'s' if n != 1 else ''}  {d}  {short_path(cwd)}", ""]
     width = len(str(n))
-    for i, c in enumerate(commands, 1):
-        tag = style.gray("  (built-in)") if parser.builtin(c) else ""
-        lines.append(f"  {str(i).rjust(width)}  {one_line(c)}{tag}")
+    for i, (c, o) in enumerate(zip(commands, once), 1):
+        lines.append(f"  {str(i).rjust(width)}  {one_line(c)}" + step_tags(style, Step(n=i, cmd=c, once=o)))
     lines += ["", "Nothing was run.", "Next: the same command without --dry-run"]
     return lines
 
@@ -312,6 +333,10 @@ def after_run(style: Style, wf: Workflow, outcome: runner.Outcome, id_hint: str 
             lines.append(f"  About {fmt_rough(outcome.time_saved_s)} saved by not rerunning "
                          f"{steps_phrase(outcome.saved_steps, dash)} (based on {their}).")
         return lines
+
+    if outcome.refused_step is not None:
+        step = wf.steps[outcome.refused_step - 1]
+        return [""] + once_refused(style, step, id_hint)
 
     stopped = wf.problem_step() or wf.resume_step()
     lines_steps = StepLines(style, wf)
@@ -349,7 +374,10 @@ def status(style: Style, wf: Workflow, id_hint: str = "") -> List[str]:
     lines.append("")
     sl = StepLines(style, wf, numbered_of_total=False)
     for s in wf.steps:
-        lines.append(sl.line(s, step_right(style, s)))
+        right = step_right(style, s)
+        if s.once:
+            right = (right + "  " if right else "") + style.gray("run once")
+        lines.append(sl.line(s, right))
     lines.append("")
     if wf.state in ("running", "detached"):
         lines.append(_next("sfl status", id_hint) + style.gray("   (it is still running; check again later)"))
@@ -409,6 +437,91 @@ def error(style: Style, err: SflError) -> List[str]:
     if err.hint:
         lines += [f"  {h}" for h in err.hint.split("\n")]
     return lines
+
+
+# ---------------------------------------------------------------------------
+# Repairs (mockups 4, 6, 7, 19)
+
+_WHAT_TWICE = (("publish", "publish"), ("push", "push"), ("deploy", "deploy"), ("release", "release"),
+               ("upload", "upload"), ("migrate", "migrate"), ("apply", "apply changes"))
+
+
+def _twice(cmd: str) -> str:
+    low = cmd.lower()
+    for word, verb in _WHAT_TWICE:
+        if word in low:
+            return f"could {verb} twice"
+    return "could repeat what it already did"
+
+
+def once_refused(style: Style, step: Step, id_hint: str = "") -> List[str]:
+    """Mockup 19."""
+    return [
+        f"{style.fail_mark()} Step {step.n} is run-once and has already started:",
+        f"    {one_line(step.cmd)}",
+        f"  Running it again {_twice(step.cmd)}. To override: sfl rerun {step.n} --force-once{id_hint}",
+        "",
+        f"Next: sfl skip {step.n}{id_hint}" + style.gray("   (if it already did its work)"),
+    ]
+
+
+def side_effect_warning(style: Style, steps: List[Step], verb: str) -> List[str]:
+    """Mockup 7, without the question (the caller asks)."""
+    if len(steps) == 1:
+        head = f"Step {steps[0].n} looks like it may change something outside this machine:"
+        tail = "Running it again could repeat that change."
+    else:
+        head = (f"{steps_phrase([s.n for s in steps], style.dash).capitalize()} look like they may change "
+                f"something outside this machine:")
+        tail = "Running them again could repeat those changes."
+    return [f"{style.warn_mark()} {head}"] + [f"    {one_line(s.cmd)}" for s in steps] + [f"  {tail}"]
+
+
+def stale_warning(style: Style, steps: List[int], head_changed: bool, id_hint: str = "",
+                  countdown: bool = True) -> List[str]:
+    """Mockup 6."""
+    what = "The git commit changed" if head_changed else "Files changed"
+    why = "git HEAD differs" if head_changed else "git status differs"
+    it = "It" if len(steps) == 1 else "They"
+    lines = [
+        f"{style.warn_mark()} {what} since {steps_phrase(steps, style.dash)} finished ({why}).",
+        f"  {it} will not rerun. If that is wrong:  sfl rerun {steps[0]}{id_hint}",
+    ]
+    if countdown:
+        lines.append(f"  Continuing in 3s {style.dash if not style.unicode else '—'} press Ctrl+C to stop.")
+    return lines
+
+
+def edit_line(style: Style, entry: dict) -> str:
+    op, n = entry["op"], entry.get("step")
+    mark = style.amber(style.redo)
+    if op == "replace":
+        return f"{mark} step {n}  {one_line(entry['from'])}  {style.arrow}  {one_line(entry['to'])}"
+    if op == "insert":
+        return f"{mark} new step {n}  {one_line(entry['cmd'])}"
+    if op == "skip":
+        return f"{style.amber(style.sym('skipped').strip())} step {n}  {one_line(entry['cmd'])}  skipped"
+    if op == "rerun":
+        count = len(entry.get("prev", []))
+        nums = list(range(n, n + count)) or [n]
+        return f"{mark} {steps_phrase(nums, style.dash)} will run again"
+    return f"{mark} {op}"
+
+
+def undo_line(style: Style, entry: dict) -> str:
+    op, n = entry["op"], entry.get("step")
+    mark = style.amber(style.undo_mark)
+    if op == "replace":
+        return f"{mark} undid replace: step {n} is back to  {one_line(entry['from'])}"
+    if op == "insert":
+        return f"{mark} undid insert: removed step {n}  {one_line(entry['cmd'])}"
+    if op == "skip":
+        return f"{mark} undid skip: step {n} will run again"
+    if op == "rerun":
+        count = len(entry.get("prev", []))
+        nums = list(range(n, n + count)) or [n]
+        return f"{mark} undid rerun: {steps_phrase(nums, style.dash)} back to how they were"
+    return f"{mark} undid {op}"
 
 
 def emit(lines: List[str], out: Optional[TextIO] = None) -> None:

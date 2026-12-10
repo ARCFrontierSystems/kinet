@@ -129,3 +129,57 @@ class TempHomeCase(unittest.TestCase):
             return []
         with open(path) as f:
             return f.read().split()
+
+    # Driving the CLI through a pseudo-terminal ------------------------------
+
+    def run_pty(self, *args, script=(), cwd=None, env=None, timeout=20):
+        """Run sfl on a pty. `script` is a list of (wait_for, send) byte pairs:
+        when `wait_for` appears in the output, `send` is typed. Returns
+        (exit_code, output text with escape codes removed)."""
+        import pty
+        import re
+        import select
+
+        argv = self.argv(*args)
+        env = dict(env or self.env)
+        cwd = cwd or self.work
+        pid, fd = pty.fork()
+        if pid == 0:  # child
+            try:
+                os.chdir(cwd)
+                os.execve(argv[0], argv, env)
+            finally:
+                os._exit(127)
+        out = b""
+        status = 0
+        steps = list(script)
+        deadline = time.time() + timeout
+        try:
+            while time.time() < deadline:
+                if steps and steps[0][0] in out:
+                    time.sleep(0.15)
+                    os.write(fd, steps.pop(0)[1])
+                    continue
+                r, _, _ = select.select([fd], [], [], 0.1)
+                if r:
+                    try:
+                        chunk = os.read(fd, 4096)
+                    except OSError:
+                        break
+                    if not chunk:
+                        break
+                    out += chunk
+                else:
+                    done, status = os.waitpid(pid, os.WNOHANG)
+                    if done:
+                        pid = 0
+                        break
+            else:
+                self.fail(f"pty run timed out; output so far:\n{out.decode(errors='replace')}")
+        finally:
+            if pid:
+                _, status = os.waitpid(pid, 0)
+            os.close(fd)
+        code = os.WEXITSTATUS(status) if os.WIFEXITED(status) else 128 + os.WTERMSIG(status)
+        text = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", out.decode("utf-8", "replace")).replace("\r", "")
+        return code, text

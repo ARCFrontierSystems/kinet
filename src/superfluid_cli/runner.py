@@ -45,6 +45,9 @@ class UI:
     def warning(self, code: str, message: str) -> None:
         pass
 
+    def retrying(self, wf: Workflow, step: Step, attempt: int, times: int, delay: float) -> None:
+        pass
+
 
 @dataclass
 class Outcome:
@@ -55,6 +58,7 @@ class Outcome:
     ran_steps: List[int]
     signal: Optional[int] = None
     warnings: List[Dict[str, str]] = field(default_factory=list)
+    refused_step: Optional[int] = None  # a run-once step that was not started again
 
 
 def _killpg(pgid: int, sig: int) -> None:
@@ -217,6 +221,7 @@ class Engine:
         step.boot_id = context.boot_id()
         if step.once:
             step.started_once = True
+            step.force_once = False  # an override allows exactly one more start
         wf.state = "running"
         wf.runner["pid"] = os.getpid()
         state.save(wf)
@@ -244,7 +249,8 @@ class Engine:
         elif rc == 0:
             step.status = "done"
             step.exit = 0
-            step.context = context.git_context(self.cwd) or None
+            ctx = context.git_context(self.cwd)
+            step.context = dict(ctx, cwd=self.cwd) if ctx else None
         else:
             step.status = "failed"
             if rc < 0:
@@ -260,15 +266,27 @@ class Engine:
 
     # ------------------------------------------------------------------
 
-    def run(self) -> Outcome:
+    def _pause(self, seconds: float) -> bool:
+        """Sleep, waking early on a signal. Returns False if interrupted."""
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            if self.sig.received is not None:
+                return False
+            time.sleep(min(0.1, max(0.0, end - time.monotonic())))
+        return self.sig.received is None
+
+    def run(self, retry_step: Optional[int] = None, times: int = 1, delay: float = 0.0) -> Outcome:
         """Run from the first step that is not done or skipped.
 
-        The caller must hold the workflow's lock.
+        `retry_step`/`times`/`delay`: the user asked (with `retry --times`) for
+        that step to be attempted up to `times` times. Nothing else is ever
+        retried automatically. The caller must hold the workflow's lock.
         """
         wf = self.wf
         t0 = time.monotonic()
         saved_steps = [s for s in wf.steps if s.status == "done"]
         ran: List[int] = []
+        refused: Optional[Step] = None
         self.sig.install()
         try:
             for step in wf.steps:
@@ -281,8 +299,21 @@ class Engine:
                     continue
                 if self.sig.received is not None:
                     break
+                if step.once and step.started_once and not step.force_once:
+                    refused = step  # hard rule: never start a run-once step twice
+                    break
                 ran.append(step.n)
+                attempt = 1
                 self._run_step(step)
+                while (
+                    step.status == "failed" and step.n == retry_step and attempt < times
+                    and not step.once and self.sig.received is None
+                ):
+                    attempt += 1
+                    self.ui.retrying(wf, step, attempt, times, delay)
+                    if not self._pause(delay):
+                        break
+                    self._run_step(step)
                 if step.status != "done":
                     break
         finally:
@@ -293,6 +324,14 @@ class Engine:
         if self.sig.received is not None:
             wf.state = "interrupted"
             exit_code = INTERRUPT_EXIT.get(self.sig.received, 130)
+        elif refused is not None:
+            wf.state = {"interrupted": "interrupted", "failed": "failed", "stalled": "failed"}.get(
+                refused.status, "paused")
+            exit_code = 7
+            self.warnings.append({
+                "code": "run_once_refused",
+                "message": f"Step {refused.n} is run-once and has already started, so it was not run again.",
+            })
         elif problem is not None:
             wf.state = "failed"
             exit_code = problem.exit if problem.exit else 1
@@ -317,4 +356,5 @@ class Engine:
             ran_steps=ran,
             signal=self.sig.received,
             warnings=self.warnings,
+            refused_step=refused.n if refused is not None else None,
         )

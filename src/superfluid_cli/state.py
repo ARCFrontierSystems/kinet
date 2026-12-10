@@ -38,12 +38,17 @@ DIR_MODE = 0o700
 class SflError(Exception):
     """An error shown to the user with a code (for JSON) and an exit status."""
 
-    def __init__(self, code: str, message: str, exit_code: int = 1, hint: Optional[str] = None):
+    def __init__(self, code: str, message: str, exit_code: int = 1, hint: Optional[str] = None,
+                 warnings: Optional[List[Dict[str, str]]] = None, next: Optional[List[Dict[str, Any]]] = None,
+                 lines: Optional[List[str]] = None):
         super().__init__(message)
         self.code = code
         self.message = message
         self.exit_code = exit_code
         self.hint = hint
+        self.warnings = warnings or []  # extra warning objects for --json
+        self.next = next or []          # next actions for --json
+        self.lines = lines              # a fully rendered human screen, if any
 
 
 class LockedError(SflError):
@@ -162,6 +167,8 @@ class Step:
     pid: Optional[int] = None
     boot_id: Optional[str] = None
     started_once: bool = False
+    # Set by `rerun --force-once`: allows one more start of a run-once step.
+    force_once: bool = False
     note: Optional[str] = None
     stderr_tail: Optional[str] = None
     context: Optional[Dict[str, str]] = None
@@ -273,6 +280,135 @@ class Workflow:
 
     def done_count(self) -> int:
         return sum(1 for s in self.steps if s.status in ("done", "skipped"))
+
+
+# ---------------------------------------------------------------------------
+# Repairs. Each edit appends to wf.edits with enough data to reverse it.
+
+RUN_FIELDS = ("exit", "started_at", "finished_at", "duration_s", "pid", "boot_id", "note",
+              "stderr_tail", "context", "set_cwd", "set_env", "unsaved_env")
+
+
+def get_step(wf: Workflow, n: int) -> Step:
+    if not 1 <= n <= len(wf.steps):
+        count = len(wf.steps)
+        raise SflError("no_such_step", f"There is no step {n}; this workflow has {count} step{'s' if count != 1 else ''}.",
+                       2, "See them with: sfl status")
+    return wf.steps[n - 1]
+
+
+def default_step(wf: Workflow) -> Step:
+    """The step a repair acts on when no number is given."""
+    step = wf.problem_step() or wf.resume_step()
+    if step is None:
+        raise SflError("no_step_waiting", "Every step is already done; there is nothing to repair.", 2,
+                       "Pick a step by number, e.g.: sfl rerun 2")
+    return step
+
+
+def _renumber(wf: Workflow) -> None:
+    for i, s in enumerate(wf.steps):
+        s.n = i + 1
+
+
+def reset_step(step: Step) -> None:
+    """Forget a step's last run so it will run again (keeps run-once history)."""
+    for name in RUN_FIELDS:
+        setattr(step, name, None)
+    step.status = "pending"
+
+
+def _log(wf: Workflow, op: str, **data: Any) -> Dict[str, Any]:
+    entry = {"at": now_iso(), "op": op}
+    entry.update(data)
+    wf.edits.append(entry)
+    return entry
+
+
+def _typed_step(n: int, typed: str, once: bool = False) -> Step:
+    from .parser import redact_secret_exports
+
+    saved, secret = redact_secret_exports(typed)
+    return Step(n=n, cmd=saved, once=once, secret_env=secret or None, run_cmd=typed if secret else None)
+
+
+def edit_replace(wf: Workflow, n: int, new_cmd: str) -> Dict[str, Any]:
+    step = get_step(wf, n)
+    prev = step.to_dict()
+    fresh = _typed_step(n, new_cmd)
+    step.cmd, step.secret_env, step.run_cmd = fresh.cmd, fresh.secret_env, fresh.run_cmd
+    reset_step(step)
+    step.attempts = 0
+    return _log(wf, "replace", step=n, **{"from": prev["cmd"], "to": step.cmd, "prev": prev})
+
+
+def edit_insert(wf: Workflow, before_index: int, cmd: str) -> Dict[str, Any]:
+    """Insert so the new step ends up at position before_index + 1."""
+    step = _typed_step(0, cmd)
+    wf.steps.insert(before_index, step)
+    _renumber(wf)
+    return _log(wf, "insert", step=step.n, cmd=step.cmd)
+
+
+def edit_skip(wf: Workflow, n: int) -> Dict[str, Any]:
+    step = get_step(wf, n)
+    if step.status in ("done", "skipped"):
+        raise SflError("cannot_skip", f"Step {n} is already {step.status}.", 2, "See all steps with: sfl status")
+    prev = step.to_dict()
+    step.status = "skipped"
+    return _log(wf, "skip", step=n, cmd=step.cmd, prev=prev)
+
+
+def edit_rerun(wf: Workflow, n: int) -> Dict[str, Any]:
+    get_step(wf, n)
+    prev = [s.to_dict() for s in wf.steps[n - 1:]]
+    for s in wf.steps[n - 1:]:
+        reset_step(s)
+    return _log(wf, "rerun", step=n, prev=prev)
+
+
+def undo_last(wf: Workflow) -> Dict[str, Any]:
+    """Reverse the newest edit and remove it from the log."""
+    if not wf.edits:
+        raise SflError("nothing_to_undo", f"Workflow {wf.id} has no repairs to undo.", 2)
+    entry = wf.edits[-1]
+    op, n = entry.get("op"), entry.get("step")
+
+    def mismatch() -> SflError:
+        return SflError("cannot_undo", f"Can't safely undo the last {op}: the steps no longer match it.", 1,
+                        "See the steps with: sfl status")
+
+    if not isinstance(n, int) or not 1 <= n <= len(wf.steps):
+        raise mismatch()
+    if op in ("replace", "skip"):
+        expected = entry["to"] if op == "replace" else entry["cmd"]
+        if wf.steps[n - 1].cmd != expected:
+            raise mismatch()
+        wf.steps[n - 1] = Step.from_dict(entry["prev"])
+    elif op == "insert":
+        if wf.steps[n - 1].cmd != entry["cmd"]:
+            raise mismatch()
+        del wf.steps[n - 1]
+    elif op == "rerun":
+        prev = [Step.from_dict(d) for d in entry["prev"]]
+        current = wf.steps[n - 1:n - 1 + len(prev)]
+        if len(current) != len(prev) or [s.cmd for s in current] != [s.cmd for s in prev]:
+            raise mismatch()
+        wf.steps[n - 1:n - 1 + len(prev)] = prev
+    else:
+        raise mismatch()
+    _renumber(wf)
+    wf.edits.pop()
+    return entry
+
+
+def settle_state(wf: Workflow) -> None:
+    """Pick the workflow state after an edit that is not followed by a run."""
+    problem = wf.problem_step()
+    if problem is not None:
+        wf.state = "interrupted" if problem.status == "interrupted" else "failed"
+    else:
+        wf.state = "paused"
 
 
 # ---------------------------------------------------------------------------

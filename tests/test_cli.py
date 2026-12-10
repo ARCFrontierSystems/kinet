@@ -74,8 +74,10 @@ class JsonContractTests(TempHomeCase):
         self.assertEqual(data["command"], "run")
         self.assertEqual(data["failed_step"], 2)
         self.assertEqual(data["workflow"]["state"], "failed")
-        self.assertEqual([a["action"] for a in data["next"]], ["continue", "status"])
+        self.assertEqual([a["action"] for a in data["next"]], ["continue", "replace", "insert", "skip", "status"])
         self.assertEqual(data["next"][0]["argv"], ["sfl", "continue", "--json"])
+        self.assertEqual(data["next"][1]["argv"], ["sfl", "replace", "2", "<cmd>", "--json"])
+        self.assertEqual(data["next"][3]["argv"], ["sfl", "skip", "2", "--json"])
 
     def test_continue_finished_envelope(self):
         self.sfl("run", "sleep 0.6 && test -f ok")
@@ -135,8 +137,8 @@ class JsonContractTests(TempHomeCase):
     def test_dry_run_json(self):
         p, data = self.sfl_json("run", "--dry-run", "cd x && ls")
         self.assertEqual(p.returncode, 0)
-        self.assertEqual(data["steps"], [{"n": 1, "cmd": "cd x", "builtin": True},
-                                         {"n": 2, "cmd": "ls", "builtin": False}])
+        self.assertEqual(data["steps"], [{"n": 1, "cmd": "cd x", "builtin": True, "once": False},
+                                         {"n": 2, "cmd": "ls", "builtin": False, "once": False}])
         self.assertEqual(self.state_files(), [])
 
 

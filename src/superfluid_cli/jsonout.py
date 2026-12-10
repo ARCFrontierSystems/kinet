@@ -24,19 +24,33 @@ def _argv(*parts: str, wf_id: Optional[str] = None) -> List[str]:
     return argv + ["--json"]
 
 
-def next_actions(wf: Optional[Workflow], explicit_id: bool = False) -> List[Dict[str, Any]]:
+def next_actions(wf: Optional[Workflow], explicit_id: bool = False,
+                 refused_step: Optional[int] = None) -> List[Dict[str, Any]]:
     """Commands an agent can run next. Only commands that exist are listed."""
     if wf is None:
         return [{"action": "run", "argv": ["sfl", "run", "<cmd && cmd>", "--json"]}]
     wf_id = wf.id if explicit_id else None
-    if wf.state in ("failed", "interrupted", "paused", "stalled"):
+    if refused_step is not None:
+        n = str(refused_step)
         return [
-            {"action": "continue", "argv": _argv("continue", wf_id=wf_id)},
-            {"action": "status", "argv": _argv("status", wf_id=wf_id)},
+            {"action": "skip", "argv": _argv("skip", n, wf_id=wf_id)},
+            {"action": "rerun", "argv": _argv("rerun", n, "--force-once", "--yes", wf_id=wf_id)},
         ]
     if wf.state in ("running", "detached"):
         return [{"action": "status", "argv": _argv("status", wf_id=wf_id)}]
-    return []
+    if wf.state in ("finished", "abandoned"):
+        return []
+    step = wf.problem_step() or wf.resume_step()
+    actions = [{"action": "continue", "argv": _argv("continue", wf_id=wf_id)}]
+    if step is not None:
+        n = str(step.n)
+        actions += [
+            {"action": "replace", "argv": _argv("replace", n, "<cmd>", wf_id=wf_id)},
+            {"action": "insert", "argv": _argv("insert", "--before", n, "<cmd>", wf_id=wf_id)},
+            {"action": "skip", "argv": _argv("skip", n, wf_id=wf_id)},
+        ]
+    actions.append({"action": "status", "argv": _argv("status", wf_id=wf_id)})
+    return actions
 
 
 def envelope(command: str, ok: bool, wf: Optional[Workflow] = None, explicit_id: bool = False,
@@ -47,7 +61,7 @@ def envelope(command: str, ok: bool, wf: Optional[Workflow] = None, explicit_id:
         problem = wf.problem_step()
         out["failed_step"] = problem.n if problem else None
     out["warnings"] = list(wf.warnings if wf is not None else []) + list(warnings or [])
-    out["next"] = next_actions(wf, explicit_id) if wf is not None else []
+    out["next"] = next_actions(wf, explicit_id, extra.pop("refused_step", None)) if wf is not None else []
     out.update(extra)
     return out
 
@@ -61,6 +75,7 @@ def run_result(command: str, wf: Workflow, outcome: runner.Outcome, explicit_id:
         warnings=outcome.warnings,
         exit_code=outcome.exit_code,
         time_saved_s=outcome.time_saved_s,
+        refused_step=outcome.refused_step,
     )
 
 
@@ -69,7 +84,10 @@ def error(command: Optional[str], err: SflError, **extra: Any) -> Dict[str, Any]
     if err.hint:
         body["hint"] = err.hint
     body.update(extra)
-    return {"superfluid": SCHEMA, "ok": False, "command": command, "error": body}
+    out: Dict[str, Any] = {"superfluid": SCHEMA, "ok": False, "command": command, "error": body}
+    out["warnings"] = list(getattr(err, "warnings", None) or [])
+    out["next"] = list(getattr(err, "next", None) or [])
+    return out
 
 
 def parse_error(command: Optional[str], err: parser.ParseError) -> Dict[str, Any]:

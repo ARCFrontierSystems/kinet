@@ -358,3 +358,32 @@ def redact_secret_exports(cmd: str) -> Tuple[str, List[str]]:
         else:
             out.append(w)
     return " ".join(out), secret
+
+
+# ---------------------------------------------------------------------------
+# Side-effect heuristic. Before retrying or rerunning a step that matches,
+# Superfluid asks first. This is a heuristic list, not a guarantee.
+
+SIDE_EFFECT_PATTERNS = [
+    (r"\bgit\s+push\b", "git push"),
+    (r"\bnpm\s+publish\b", "npm publish"),
+    (r"\bpip\s+upload\b", "pip upload"),
+    (r"\btwine\s+upload\b", "twine upload"),
+    (r"\bdocker\s+push\b", "docker push"),
+    (r"\bkubectl\s+(apply|delete)\b", "kubectl apply/delete"),
+    (r"\bterraform\s+(apply|destroy)\b", "terraform apply/destroy"),
+    (r"\brm\s+(-[a-zA-Z]*r[a-zA-Z]*f[a-zA-Z]*|-[a-zA-Z]*f[a-zA-Z]*r[a-zA-Z]*)\b", "rm -rf"),
+    (r"\bcurl\b.*(-X\s*|--request[=\s]+)['\"]?(POST|PUT|DELETE|PATCH)\b", "curl -X POST/PUT/DELETE/PATCH"),
+    (r"\bdeploy", "deploy"),
+    (r"\brelease\b", "release"),
+    (r"\bmigrate", "migrate"),
+]
+_SIDE_EFFECT_RES = [(re.compile(p, re.IGNORECASE), label) for p, label in SIDE_EFFECT_PATTERNS]
+
+
+def side_effect_match(cmd: str) -> Optional[str]:
+    """Name the risky pattern a command matches, or None."""
+    for regex, label in _SIDE_EFFECT_RES:
+        if regex.search(cmd):
+            return label
+    return None
