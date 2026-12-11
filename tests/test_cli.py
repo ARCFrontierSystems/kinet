@@ -137,8 +137,8 @@ class JsonContractTests(TempHomeCase):
     def test_dry_run_json(self):
         p, data = self.kinet_json("run", "--dry-run", "cd x && ls")
         self.assertEqual(p.returncode, 0)
-        self.assertEqual(data["steps"], [{"n": 1, "cmd": "cd x", "builtin": True, "once": False},
-                                         {"n": 2, "cmd": "ls", "builtin": False, "once": False}])
+        self.assertEqual(data["steps"], [{"n": 1, "cmd": "cd x", "builtin": True, "once": False, "check": False},
+                                         {"n": 2, "cmd": "ls", "builtin": False, "once": False, "check": False}])
         self.assertEqual(self.state_files(), [])
 
 

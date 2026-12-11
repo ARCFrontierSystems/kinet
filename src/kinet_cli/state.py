@@ -41,7 +41,7 @@ class KinetError(Exception):
 
     def __init__(self, code: str, message: str, exit_code: int = 1, hint: Optional[str] = None,
                  warnings: Optional[List[Dict[str, str]]] = None, next: Optional[List[Dict[str, Any]]] = None,
-                 lines: Optional[List[str]] = None):
+                 lines: Optional[List[str]] = None, details: Optional[Dict[str, Any]] = None):
         super().__init__(message)
         self.code = code
         self.message = message
@@ -50,6 +50,7 @@ class KinetError(Exception):
         self.warnings = warnings or []  # extra warning objects for --json
         self.next = next or []          # next actions for --json
         self.lines = lines              # a fully rendered human screen, if any
+        self.details = details or {}    # extra fields for the --json error body
 
 
 class LockedError(KinetError):
@@ -213,12 +214,20 @@ class Step:
     unsaved_env: Optional[List[str]] = None
     # Names whose literal values were removed from `cmd` before saving.
     secret_env: Optional[List[str]] = None
+    # A check step (test, lint, typecheck): repairs that weaken it need a person's approval.
+    check: bool = False
+    # Stable identity across renumbering, so edits can be compared before and after.
+    sid: Optional[str] = None
+    # None for a step from the original run; "insert" or "replace" when a repair made it.
+    origin: Optional[str] = None
+    # A person approved (at a terminal) the edit that made this step.
+    approved_edit: bool = False
     extra: Dict[str, Any] = field(default_factory=dict)
     # Never saved: the command as typed, used only by the run that created it.
     run_cmd: Optional[str] = field(default=None, repr=False)
 
     def to_dict(self) -> Dict[str, Any]:
-        return _to_dict(self, always=("n", "cmd", "status", "once"), skip=("run_cmd",))
+        return _to_dict(self, always=("n", "cmd", "status", "once", "check"), skip=("run_cmd",))
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "Step":
@@ -227,7 +236,7 @@ class Step:
     def public(self) -> Dict[str, Any]:
         """The step as shown in --json output."""
         d = self.to_dict()
-        for k in ("pid", "boot_id", "set_env", "unsaved_env", "context", "secret_env"):
+        for k in ("pid", "boot_id", "set_env", "unsaved_env", "context", "secret_env", "sid", "approved_edit"):
             d.pop(k, None)
         return d
 
@@ -251,26 +260,33 @@ class Workflow:
     # Per-step limits in seconds; None means no limit. Set by --stall/--timeout.
     limits: Dict[str, Optional[float]] = field(default_factory=lambda: {"stall_s": DEFAULT_STALL_S, "timeout_s": None})
     edits: List[Dict[str, Any]] = field(default_factory=list)
+    # --protect patterns, and the fingerprints of matching files at the last good moment.
+    protect: List[str] = field(default_factory=list)
+    protected: Optional[Dict[str, str]] = None
+    # Append-only record of approved weakenings and protected-file changes (undo never removes it).
+    audit: List[Dict[str, Any]] = field(default_factory=list)
     extra: Dict[str, Any] = field(default_factory=dict)
     # Not saved: problems noticed while loading (e.g. recovered from backup).
     warnings: List[Dict[str, str]] = field(default_factory=list, repr=False)
 
     @classmethod
-    def new(cls, cwd: str, commands: List[str], source: Optional[str], once: Optional[List[bool]] = None) -> "Workflow":
+    def new(cls, cwd: str, commands: List[str], source: Optional[str], once: Optional[List[bool]] = None,
+            check: Optional[List[bool]] = None, protect: Optional[List[str]] = None) -> "Workflow":
         from .parser import redact_secret_exports
 
         now = now_iso()
         once = once or [False] * len(commands)
+        check = check or [False] * len(commands)
         steps = []
-        for i, (typed, o) in enumerate(zip(commands, once)):
+        for i, (typed, o, c) in enumerate(zip(commands, once, check)):
             saved_cmd, secret = redact_secret_exports(typed)
-            steps.append(Step(n=i + 1, cmd=saved_cmd, once=o, secret_env=secret or None,
+            steps.append(Step(n=i + 1, cmd=saved_cmd, once=o, check=c, sid=new_sid(), secret_env=secret or None,
                               run_cmd=typed if secret else None))
         if source is not None and any(s.secret_env for s in steps):
             source = " && ".join(s.cmd for s in steps)  # never keep a secret in the source either
         return cls(
             id=new_id(), cwd=cwd, steps=steps, created_at=now, updated_at=now, created_ts=time.time(),
-            source=source, context=context.git_context(cwd),
+            source=source, context=context.git_context(cwd), protect=list(protect or []),
         )
 
     def to_dict(self) -> Dict[str, Any]:
@@ -284,7 +300,9 @@ class Workflow:
         data = dict(data)
         data.pop("kinet", None)
         data["steps"] = [Step.from_dict(s) for s in data.get("steps", [])]
-        return _from_dict(cls, data)
+        wf = _from_dict(cls, data)
+        _renumber(wf)  # also gives steps saved by older versions a stable id
+        return wf
 
     def public(self) -> Dict[str, Any]:
         return {
@@ -343,9 +361,15 @@ def default_step(wf: Workflow) -> Step:
     return step
 
 
+def new_sid() -> str:
+    return secrets.token_hex(4)
+
+
 def _renumber(wf: Workflow) -> None:
     for i, s in enumerate(wf.steps):
         s.n = i + 1
+        if not s.sid:
+            s.sid = new_sid()
 
 
 def reset_step(step: Step) -> None:
@@ -366,7 +390,8 @@ def _typed_step(n: int, typed: str, once: bool = False) -> Step:
     from .parser import redact_secret_exports
 
     saved, secret = redact_secret_exports(typed)
-    return Step(n=n, cmd=saved, once=once, secret_env=secret or None, run_cmd=typed if secret else None)
+    return Step(n=n, cmd=saved, once=once, sid=new_sid(), secret_env=secret or None,
+                run_cmd=typed if secret else None)
 
 
 def edit_replace(wf: Workflow, n: int, new_cmd: str) -> Dict[str, Any]:
@@ -374,6 +399,7 @@ def edit_replace(wf: Workflow, n: int, new_cmd: str) -> Dict[str, Any]:
     prev = step.to_dict()
     fresh = _typed_step(n, new_cmd)
     step.cmd, step.secret_env, step.run_cmd = fresh.cmd, fresh.secret_env, fresh.run_cmd
+    step.origin, step.approved_edit = "replace", False
     reset_step(step)
     step.attempts = 0
     return _log(wf, "replace", step=n, **{"from": prev["cmd"], "to": step.cmd, "prev": prev})
@@ -382,6 +408,7 @@ def edit_replace(wf: Workflow, n: int, new_cmd: str) -> Dict[str, Any]:
 def edit_insert(wf: Workflow, before_index: int, cmd: str) -> Dict[str, Any]:
     """Insert so the new step ends up at position before_index + 1."""
     step = _typed_step(0, cmd)
+    step.origin = "insert"
     wf.steps.insert(before_index, step)
     _renumber(wf)
     return _log(wf, "insert", step=step.n, cmd=step.cmd)
@@ -730,8 +757,12 @@ def save_named(name: str, wf: Workflow) -> Dict[str, Any]:
     _ensure_dir(os.path.join(state_home(), "saved"))
     data = {
         "kinet": SCHEMA, "name": name, "saved_at": now_iso(), "from": wf.id,
-        "steps": [{"cmd": s.cmd, "once": s.once} for s in wf.steps if s.status != "skipped"],
+        # Skipped steps are left out, except check steps: a check is never dropped quietly.
+        "steps": [dict({"cmd": s.cmd, "once": s.once}, **({"check": True} if s.check else {}))
+                  for s in wf.steps if s.status != "skipped" or s.check],
     }
+    if wf.protect:
+        data["protect"] = list(wf.protect)
     atomic_write_json(saved_path(name), data)
     return data
 

@@ -82,6 +82,37 @@ and Kinet only sees the first command.
 - `-f steps.txt` reads one step per line (`#` comments and blank lines are ignored).
 - `kinet run --dry-run '…'` shows how a string will be split, without running anything.
 
+## Keeping checks honest
+
+When an AI agent repairs a failing workflow, the easiest way to make a failing test "pass" is to weaken the
+test. Kinet can refuse that:
+
+```
+kinet run -s 'npm ci' -s 'npm run build' -c 'npm test' --protect 'tests/**' --protect package.json
+```
+
+- `-c 'cmd'` marks a **check step** (a test, lint or typecheck). Skipping it, replacing its command, or any
+  other edit that would weaken it (including through `kinet undo`) needs a person's approval.
+- `--protect GLOB` names **protected files**. Kinet fingerprints them (works outside git too) when the run
+  starts and after every step. If they changed before a resume, or a step that a repair added or edited
+  changed them, Kinet stops and lists the exact files. Steps from the original run may update them.
+- Patterns are relative to the workflow's folder. One without a slash (`*.test.ts`) matches at any depth;
+  `tests/**` matches everything under `tests/`. `.git` and `node_modules` are skipped unless named.
+- **Only a person can approve**, by answering a question in an interactive terminal. `--yes`, `--json`,
+  `--events`, detached runs and the MCP server can't. Agents get exit **8** with the error
+  `protected_files_changed` or `check_step_protected`, and a `next` hint telling them to stop and ask you.
+- Kinet suggests `-c` for commands that look like tests (`npm test`, `pytest`, `go test`, …) and suggests
+  protecting the config files those checks read (`package.json`, `pytest.ini`, …). It never applies them on
+  its own.
+- Every approval is recorded. The summary, `kinet status`, `kinet log`, `kinet explain` and the JSON
+  output end with a plain line such as `Checks weakened: none` or
+  `Checks weakened: step 3 skipped ('npm test') (approved in terminal)`.
+
+This is a guard rail and a record, not a security boundary. Protection only exists if whoever starts the
+workflow sets it, and anything running as your user (including an agent with a shell) can still edit files
+and run tests outside Kinet, edit Kinet's state folder, or fake a terminal. What it guarantees is that a
+check can't be weakened *through Kinet* without a person saying yes, and that any approved weakening shows up.
+
 ## Limitations
 
 - **Each step runs in a fresh `/bin/sh`.** Shell state does not carry over between steps, except through
@@ -91,7 +122,9 @@ and Kinet only sees the first command.
   `PASSWORD`, …) are never saved; after a restart, export them in your shell again.
 - **Pipes are not `pipefail`.** A pipeline's exit code is that of its last command, as in `/bin/sh`.
 - **Time saved is an estimate**, based on how long the skipped steps took when they last ran.
-- **Changed-file warnings** compare `git status` and `HEAD`; outside git there is no such check.
+- **Changed-file warnings** compare `git status` and `HEAD`; outside git there is no such check (protected
+  files are checked by content, in or outside git).
+- **Checks and protected files are a guard rail, not a sandbox** (see [Keeping checks honest](#keeping-checks-honest)).
 - **No Windows support yet.** macOS and Linux only.
 
 ## For AI coding agents
@@ -113,6 +146,10 @@ Never pass `--yes` to re-run a step flagged `side_effect_risk` (e.g. git push, n
 it is safe. If a run-once step is refused (exit 7), it already started: check whether it actually took effect,
 then `kinet skip N --json` if it did, or `kinet rerun N --force-once --yes --json` and `kinet continue --json`
 if it did not. If unsure, ask.
+Mark test, lint and typecheck steps with `-c` and protect test files and their config with `--protect`
+(e.g. `kinet run --json -s 'npm ci' -c 'npm test' --protect 'tests/**' --protect package.json`). Never make a
+check pass by weakening it. If a result has exit 8 (`protected_files_changed` or `check_step_protected`), stop
+and ask the user; do not try to work around it.
 ```
 
 ## Where things are kept

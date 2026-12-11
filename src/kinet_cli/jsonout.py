@@ -24,11 +24,20 @@ def _argv(*parts: str, wf_id: Optional[str] = None) -> List[str]:
     return argv + ["--json"]
 
 
+def ask_user(wf: Workflow, explicit_id: bool = False) -> Dict[str, Any]:
+    argv = ["kinet", "continue"] + (["--id", wf.id] if explicit_id else [])
+    return {"action": "ask_user", "argv": argv,
+            "message": "Stop and ask the user. Only a person at an interactive terminal can approve this; "
+                       "--yes, --json and MCP cannot."}
+
+
 def next_actions(wf: Optional[Workflow], explicit_id: bool = False,
-                 refused_step: Optional[int] = None) -> List[Dict[str, Any]]:
+                 refused_step: Optional[int] = None, protected_step: Optional[int] = None) -> List[Dict[str, Any]]:
     """Commands an agent can run next. Only commands that exist are listed."""
     if wf is None:
         return [{"action": "run", "argv": ["kinet", "run", "<cmd && cmd>", "--json"]}]
+    if protected_step is not None:
+        return [ask_user(wf, explicit_id)]
     wf_id = wf.id if explicit_id else None
     if refused_step is not None:
         n = str(refused_step)
@@ -61,7 +70,12 @@ def envelope(command: str, ok: bool, wf: Optional[Workflow] = None, explicit_id:
         problem = wf.problem_step()
         out["failed_step"] = problem.n if problem else None
     out["warnings"] = list(wf.warnings if wf is not None else []) + list(warnings or [])
-    out["next"] = next_actions(wf, explicit_id, extra.pop("refused_step", None)) if wf is not None else []
+    out["next"] = (next_actions(wf, explicit_id, extra.pop("refused_step", None), extra.pop("protected_step", None))
+                   if wf is not None else [])
+    if wf is not None:
+        from . import protect
+
+        out["guard"] = protect.summary(wf)
     out.update(extra)
     return out
 
@@ -76,6 +90,7 @@ def run_result(command: str, wf: Workflow, outcome: runner.Outcome, explicit_id:
         exit_code=outcome.exit_code,
         time_saved_s=outcome.time_saved_s,
         refused_step=outcome.refused_step,
+        protected_step=outcome.protected_step,
     )
 
 
@@ -83,6 +98,7 @@ def error(command: Optional[str], err: KinetError, **extra: Any) -> Dict[str, An
     body: Dict[str, Any] = {"code": err.code, "message": err.message}
     if err.hint:
         body["hint"] = err.hint
+    body.update(getattr(err, "details", None) or {})
     body.update(extra)
     out: Dict[str, Any] = {"kinet": SCHEMA, "ok": False, "command": command, "error": body}
     out["warnings"] = list(getattr(err, "warnings", None) or [])

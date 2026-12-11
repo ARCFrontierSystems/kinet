@@ -46,6 +46,9 @@ kinet continue        # resumes at the build step; npm install is not rerun
 8. Time-saved numbers are always labeled as estimates based on previous run times.
 9. In `--json` mode or when input/output is not a terminal, never prompt.
 10. Zero runtime dependencies: Python standard library only.
+11. A check step is never weakened, and a protected file change is never accepted, without a person's
+    approval at an interactive terminal. `--yes`, `--json`, `--events`, detached runs and MCP can never approve
+    (owner decision 2026-12-11).
 
 ---
 
@@ -114,7 +117,8 @@ Two ways to give steps:
 
 1. **One string, split on `&&`:** `kinet run 'npm install && npm run build && npm test'`
 2. **One step per flag, no splitting:** `kinet run -s 'npm install' -s 'npm test' -o 'npm publish'`
-   - `-s` adds a normal step. `-o` adds a **run-once** step.
+   - `-s` adds a normal step. `-o` adds a **run-once** step. `-c` adds a **check** step (section 6).
+   - `--protect GLOB` (repeatable, any input form) names protected files (section 6).
 3. **From a file:** `kinet run -f steps.txt` (one step per line, `#` comments, blank lines ignored).
 4. **Named:** `kinet run @release` (see `save`).
 
@@ -181,6 +185,7 @@ Every command acts on the **current workflow** (the newest workflow whose `cwd` 
 | 5 | Workflow locked by another process |
 | 6 | Step stalled or waiting for input / timed out |
 | 7 | Refused to rerun a run-once step |
+| 8 | Needs a person at a terminal: a check step would be weakened or protected files changed |
 
 ---
 
@@ -233,6 +238,26 @@ A step with `once: true` and `started_once: true` is never started again by `con
 
 ### Side-effect warning list (heuristic, documented as such)
 Before **retrying**, **rerunning**, or **continuing into** a step that has already been attempted and matches any of these, ask for confirmation (or require `--yes`; an approval given via `retry`/`rerun` covers one start — owner decision 2026-12-10): `git push`, `npm publish`, `pip upload`/`twine upload`, `docker push`, `kubectl apply|delete`, `terraform apply|destroy`, `rm -rf`, `curl -X (POST|PUT|DELETE|PATCH)`, `deploy`, `release`, `migrate`. Warning code: `side_effect_risk`.
+
+### Check steps and protected files (added 2026-12-11, owner decision)
+- **Check steps** (`-c`, `check: true`): a test, lint or typecheck. An edit weakens one if it removes it,
+  unmarks it, changes its command, skips it, or makes it `done` without running it. This is judged by comparing
+  the steps before and after every edit (matched by a stable `sid`), so it also covers `undo` and the menus.
+  Retry, rerun and inserting steps are free.
+- **Protected files** (`--protect GLOB`, saved as `protect`): `.gitignore`-like patterns relative to the
+  workflow's folder (`*.test.ts` at any depth, `tests/**` anchored). `.git` and `node_modules` are skipped
+  unless named; symlinks are not followed; more than 50,000 matches is a usage error. Kinet saves a SHA-256 per
+  file (`protected`) at the start and after each step. Steps from the original run (`origin` absent) or made
+  by an approved edit may change them (the fingerprints are updated). A step added or edited by a repair
+  that changes them stops the run (exit 8). Before any resume, changes since the last fingerprints need approval.
+- **Approval** is a `[y/N]` question in an interactive terminal only. Otherwise exit 8 with
+  `protected_files_changed` (with `files`) or `check_step_protected` (with `weakened`) and a `next` action
+  `ask_user`. Approvals are appended to `audit` (never removed; `undo` marks them `undone`).
+- Kinet **suggests** `-c` for test-like commands and `--protect` for the config files checks read; it never
+  applies them. Every JSON result has a `guard` section, and the summary, `status`, `log` and `explain` show
+  `Checks weakened: none` or what was weakened and who approved it.
+- This is a guard rail and an audit trail, not a security boundary: anything running as the same user can
+  edit files and Kinet's state, or fake a terminal. The docs must say so.
 
 ### Edit log and undo
 Every `replace`, `insert`, `skip`, `rerun` appends to `edits` with enough data to reverse it. `undo` reverses the last edit.
@@ -507,7 +532,8 @@ All time:   118 workflows · about 14.6 hours not rerun
 ```
 
 - `"kinet": 1` is the schema version. Within version 1, fields may be added, never removed or renamed.
-- Warning codes: `stale_context`, `side_effect_risk`, `env_not_saved`, `recovered_from_backup`, `stalled`, `run_once_refused`.
+- Warning codes: `stale_context`, `side_effect_risk`, `env_not_saved`, `recovered_from_backup`, `stalled`, `run_once_refused`,
+  `protected_files_changed`, `check_step_protected`, `check_suggested`, `protect_suggested`, `protect_no_match`.
 - Errors: `{"kinet":1,"ok":false,"error":{"code":"...","message":"..."}}` with the matching exit code.
 - `kinet explain --json` returns `{failed_step, cmd, exit, stderr_tail, git_changes, cwd, done_steps, remaining_steps}`.
 - `--events`: one JSON line per event on stdout: `step_started`, `step_output` (chunk), `step_finished`, `step_stalled`, `workflow_finished`.

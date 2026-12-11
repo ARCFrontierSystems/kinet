@@ -15,7 +15,7 @@ stdout is exactly one JSON object; the steps' own output goes to stderr and to l
 `workflow.steps[n-1]` has `exit`, `stderr_tail` (last 40 lines) and `log` (full output), and `next` lists
 ready-to-run commands (`argv`). The exit code is the failed step's own exit code; 6 means it stalled or timed
 out (often a hidden prompt: add a flag like `--yes`), 4 means a confirmation is needed, 7 means a run-once
-step was refused. `kinet explain --json` gives a compact summary of the failure.
+step was refused, 8 means only the user can approve what happened (see below). `kinet explain --json` gives a compact summary of the failure.
 
 **Repair, then it continues automatically** from the failed step (earlier steps are not rerun):
 
@@ -36,6 +36,17 @@ unknown to Kinet: it may have succeeded remotely even though it exited non-zero,
     kinet continue --json                       # then run it
 
 If you cannot tell, stop and ask the user. Over MCP there is no `rerun` tool: use `skip`, or ask the user.
+
+**Checks and protected files (exit 8).** Mark test, lint and typecheck steps with `-c` and protect the tests
+and their config with `--protect` (`'tests/**'`, `'*.test.ts'`, `package.json`, `pytest.ini`, ...):
+
+    kinet run --json -s 'npm ci' -c 'npm test' --protect 'tests/**' --protect package.json
+
+Fix the code, not the check. Skipping or replacing a check step, or changing a protected file, returns exit
+8 with `error.code` `check_step_protected` or `protected_files_changed` (the files are listed) and a `next`
+action `ask_user`. Only a person at an interactive terminal can approve it; `--yes`, `--json` and MCP cannot,
+so do not retry with other flags or work around it. Stop, tell the user what you changed and why, and let
+them run the command shown. `guard.summary` in every result says whether any check was weakened.
 
 **Rules.** Never prompt: if a result has `error.code == "needs_confirmation"`, read `warnings` (for example
 `side_effect_risk` before re-running `git push`) and only re-run with `--yes` when repeating it is safe.

@@ -56,6 +56,7 @@ SIGNAL_NOTE = {
 }
 STALL_EXIT = 6
 PAUSE_EXIT = 1
+PROTECTED_EXIT = 8  # needs a person at a terminal: protected files changed or a check weakened
 
 _ANSI_RE = re.compile(rb"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]")
 
@@ -132,6 +133,9 @@ class Outcome:
     refused_step: Optional[int] = None  # a run-once step that was not started again
     paused: bool = False
     stalled_step: Optional[int] = None
+    # A step added or edited by a repair changed protected files: stopped for a person to check.
+    protected_step: Optional[int] = None
+    protected_changes: Optional[Dict[str, List[str]]] = None
 
 
 def _killpg(pgid: int, sig: int) -> None:
@@ -218,6 +222,25 @@ class Engine:
                     f"{name} was set by step {step.n}, but its value was not saved because the name looks "
                     f"secret. Export it in your shell before continuing, or rerun step {step.n}.",
                 )
+
+    def _protected_after(self, step: Step) -> Optional[Dict[str, List[str]]]:
+        """Compare protected files after a step. Steps from the original run (or
+        ones a person approved) may change them; the new fingerprints are kept.
+        A step that a repair added or edited may not: return what it changed."""
+        from . import protect
+
+        wf = self.wf
+        if not wf.protect:
+            return None
+        now = protect.snapshot(wf.cwd, wf.protect)
+        d = protect.diff(wf.protected, now)
+        if not protect.any_change(d):
+            return None
+        if step.origin is None or step.approved_edit:
+            wf.protected = now
+            state.save(wf)
+            return None
+        return d
 
     def _pause_requested(self) -> bool:
         return os.path.exists(state.pause_path(self.wf.id))
@@ -551,6 +574,8 @@ class Engine:
         ran: List[int] = []
         refused: Optional[Step] = None
         paused = False
+        guarded: Optional[Step] = None
+        changes: Optional[Dict[str, List[str]]] = None
         self.sig.install()
         try:
             for step in wf.steps:
@@ -581,6 +606,10 @@ class Engine:
                     if not self._pause(delay):
                         break
                     self._run_step(step)
+                changes = self._protected_after(step)
+                if changes is not None:
+                    guarded = step
+                    break
                 if step.status != "done":
                     break
         finally:
@@ -599,6 +628,19 @@ class Engine:
         elif paused:
             wf.state = "paused"
             exit_code = PAUSE_EXIT
+        elif guarded is not None:
+            wf.state = "failed" if problem is not None else "paused"
+            exit_code = PROTECTED_EXIT
+            from . import protect
+
+            self.warnings.append({
+                "code": "protected_files_changed",
+                "message": (f"Step {guarded.n} was added or edited by a repair and changed "
+                            f"{protect.count(changes or {})} protected file(s). A person must approve "
+                            f"this in a terminal before the workflow continues."),
+                "step": guarded.n,
+                "files": changes,
+            })
         elif refused is not None:
             wf.state = {"interrupted": "interrupted", "failed": "failed", "stalled": "failed"}.get(
                 refused.status, "paused")
@@ -634,6 +676,8 @@ class Engine:
             refused_step=refused.n if refused is not None else None,
             paused=paused,
             stalled_step=stalled,
+            protected_step=guarded.n if guarded is not None else None,
+            protected_changes=changes if guarded is not None else None,
         )
 
 

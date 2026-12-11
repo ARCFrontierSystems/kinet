@@ -357,19 +357,63 @@ def step_tags(style: Style, step: Step) -> str:
         tags.append("built-in")
     if step.once:
         tags.append("run once")
+    if step.check:
+        tags.append("check")
     return style.gray("  (" + ", ".join(tags) + ")") if tags else ""
 
 
-def dry_run(style: Style, commands: List[str], cwd: str, once: Optional[List[bool]] = None) -> List[str]:
+def dry_run(style: Style, commands: List[str], cwd: str, once: Optional[List[bool]] = None,
+            check: Optional[List[bool]] = None, protect_globs: Optional[List[str]] = None,
+            protected_files: int = 0, suggestions: Optional[List[dict]] = None) -> List[str]:
     d = style.dot
     n = len(commands)
     once = once or [False] * n
+    check = check or [False] * n
     lines = [f"{style.arrow} kinet  dry run  {d}  {n} step{'s' if n != 1 else ''}  {d}  {short_path(cwd)}", ""]
     width = len(str(n))
-    for i, (c, o) in enumerate(zip(commands, once), 1):
-        lines.append(f"  {str(i).rjust(width)}  {one_line(c)}" + step_tags(style, Step(n=i, cmd=c, once=o)))
+    for i, (c, o, k) in enumerate(zip(commands, once, check), 1):
+        lines.append(f"  {str(i).rjust(width)}  {one_line(c)}" + step_tags(style, Step(n=i, cmd=c, once=o, check=k)))
+    if protect_globs:
+        lines += ["", protect_line(style, protect_globs, protected_files)]
+    if suggestions:
+        lines += [""] + warnings_lines(style, suggestions)
     lines += ["", "Nothing was run.", "Next: the same command without --dry-run"]
     return lines
+
+
+def protect_line(style: Style, globs: List[str], count: int, indent: str = "  ") -> str:
+    return style.gray(f"{indent}Protected: {', '.join(globs)}  ({count} file{'s' if count != 1 else ''} now)")
+
+
+def protected_changed(style: Style, d: dict, globs: List[str]) -> List[str]:
+    """Protected files changed since the last step finished."""
+    from . import protect
+
+    n = protect.count(d)
+    return [
+        f"{style.warn_mark()} {n} protected file{'s' if n != 1 else ''} changed since the last step finished "
+        f"(--protect {' '.join(globs)}):",
+    ] + protect.change_lines(d) + [
+        "  Tests and their config are protected so a repair can't make a check pass by weakening it.",
+    ]
+
+
+def check_weakened(style: Style, found: List[dict], op: str) -> List[str]:
+    from . import protect
+
+    return [f"{style.warn_mark()} This {op} would weaken a check step:"] + [
+        f"    {protect.weakening_text(w)}" for w in found
+    ] + ["  Check steps are protected so a repair can't make a failing check pass by removing it."]
+
+
+def guard_lines(style: Style, wf: Workflow) -> List[str]:
+    """The plain 'Checks weakened: ...' line, for workflows that use checks or --protect."""
+    from . import protect
+
+    if not protect.relevant(wf):
+        return []
+    line = protect.summary(wf)["summary"]
+    return [style.amber(line) if wf.audit else style.gray(line)]
 
 
 def continue_header(style: Style, wf: Workflow) -> List[str]:
@@ -402,7 +446,20 @@ def after_run(style: Style, wf: Workflow, outcome: runner.Outcome, id_hint: str 
             their = "its last run time" if len(outcome.saved_steps) == 1 else "their last run times"
             lines.append(f"  About {fmt_rough(outcome.time_saved_s)} saved by not rerunning "
                          f"{steps_phrase(outcome.saved_steps, dash)} (based on {their}).")
+        lines += ["  " + x for x in guard_lines(style, wf)]
         return lines
+
+    if outcome.protected_step is not None:
+        from . import protect
+
+        changes = outcome.protected_changes or {}
+        n = protect.count(changes)
+        return ["", f"{style.warn_mark()} Step {outcome.protected_step} was added or edited by a repair, and it "
+                    f"changed {n} protected file{'s' if n != 1 else ''}:"] + protect.change_lines(changes) + [
+            "  Stopped so a person can check this.",
+            "",
+            _next("kinet continue", id_hint) + style.gray("   (in a terminal: you will be asked to approve)"),
+        ] + guard_lines(style, wf)
 
     if outcome.refused_step is not None:
         step = wf.steps[outcome.refused_step - 1]
@@ -440,6 +497,8 @@ def after_run(style: Style, wf: Workflow, outcome: runner.Outcome, id_hint: str 
         lines.append(f"Stopped at step {stopped.n}.{saved_txt}" if stopped else "Stopped.")
         if not menu:
             lines.append(_next("kinet continue", id_hint) + style.gray("   (after fixing the problem)"))
+    if wf.audit:
+        lines += guard_lines(style, wf)
     return lines
 
 
@@ -463,12 +522,19 @@ def status(style: Style, wf: Workflow, id_hint: str = "") -> List[str]:
         right = step_right(style, s)
         if s.once:
             right = (right + "  " if right else "") + style.gray("run once")
+        if s.check:
+            right = (right + "  " if right else "") + style.gray("check")
         lines.append(sl.line(s, right))
         if s.status in ("failed", "interrupted") and s.stderr_tail:
             tail = [x for x in s.stderr_tail.split("\n") if x.strip()]
             if tail:
                 lines.append(style.gray("  " + fit_line(error_line(tail))))
     lines.append("")
+    guard = guard_lines(style, wf)
+    if guard:
+        if wf.protect:
+            guard.insert(0, protect_line(style, wf.protect, len(wf.protected or {}), indent=""))
+        lines += guard + [""]
     if wf.state in ("running", "detached"):
         lines.append(_next("kinet status", id_hint) + style.gray("   (it is still running; check again later)"))
     elif wf.state == "finished":
@@ -588,6 +654,13 @@ def stale_warning(style: Style, steps: List[int], head_changed: bool, id_hint: s
 
 
 def edit_line(style: Style, entry: dict) -> str:
+    line = _edit_line(style, entry)
+    if entry.get("approved") == "terminal":
+        line += style.gray("   (check weakened; approved in terminal)")
+    return line
+
+
+def _edit_line(style: Style, entry: dict) -> str:
     op, n = entry["op"], entry.get("step")
     mark = style.amber(style.redo)
     if op == "replace":

@@ -24,7 +24,8 @@ COMMANDS = [
       "kinet run -s 'npm ci' -s 'npm test' -o 'npm publish'",
       "kinet run -f steps.txt          (one step per line)",
       "kinet run @release              (a list saved with kinet save)",
-      "kinet run --detach 'make data && make train'"]),
+      "kinet run --detach 'make data && make train'",
+      "kinet run -s 'npm ci' -c 'npm test' --protect 'tests/**'   (check + protected tests)"]),
     ("continue", ["resume", "go"], "run", "Pick up from the first step that is not done",
      ["kinet continue", "kinet continue --id 20261210-1432-k7q2"]),
     ("status", ["st"], "run", "Show every step: state, time, failure, what to do next",
@@ -143,11 +144,11 @@ class _Parser(argparse.ArgumentParser):
 
 
 class _StepAction(argparse.Action):
-    """-s and -o both add a step, in order; -o marks it run-once."""
+    """-s, -o and -c all add a step, in order; -o marks it run-once, -c a check."""
 
     def __call__(self, parser, namespace, values, option_string=None):
         items = list(getattr(namespace, self.dest, None) or [])
-        items.append((values, bool(self.const)))
+        items.append((values, self.const))
         setattr(namespace, self.dest, items)
 
 
@@ -196,10 +197,15 @@ def build_parser() -> argparse.ArgumentParser:
 
     run = add("run", cmd_run)
     run.add_argument("text", nargs="*", metavar="'CMD && CMD'", help="steps as one quoted string, split on &&")
-    run.add_argument("-s", "--step", dest="steps", action=_StepAction, const=False, metavar="CMD",
+    run.add_argument("-s", "--step", dest="steps", action=_StepAction, const="step", metavar="CMD",
                      help="add one step as written (not split); repeat for more")
-    run.add_argument("-o", "--once", dest="steps", action=_StepAction, const=True, metavar="CMD",
+    run.add_argument("-o", "--once", dest="steps", action=_StepAction, const="once", metavar="CMD",
                      help="add a run-once step: never started a second time")
+    run.add_argument("-c", "--check", dest="steps", action=_StepAction, const="check", metavar="CMD",
+                     help="add a check step (test, lint, typecheck): repairs can't weaken it without "
+                          "a person's approval")
+    run.add_argument("--protect", action="append", metavar="GLOB",
+                     help="files repairs must not change, e.g. 'tests/**' or '*.test.ts'; repeat for more")
     run.add_argument("--dry-run", action="store_true", help="show the parsed steps and run nothing")
     run.add_argument("-f", "--file", metavar="FILE", help="read steps from a file: one per line, # for comments")
     run.add_argument("--detach", action="store_true", help="run in the background; safe to close the terminal")
@@ -377,7 +383,8 @@ def _stale_steps(wf):
 
 
 def _execute(args, command: str, wf, header_lines: List[str], explicit: bool, resume: bool = False,
-             retry_step: Optional[int] = None, times: int = 1, delay: float = 0.0) -> int:
+             retry_step: Optional[int] = None, times: int = 1, delay: float = 0.0,
+             protected_checked: bool = False, start_warnings: Optional[List[Dict[str, Any]]] = None) -> int:
     """Run the engine for a locked workflow and report the result."""
     from . import jsonout, menu, render, runner
 
@@ -389,6 +396,8 @@ def _execute(args, command: str, wf, header_lines: List[str], explicit: bool, re
     if not json_mode:
         render.emit(header_lines)
         header_lines = []
+    if resume and not protected_checked:
+        _check_protected(args, wf, explicit)
     if resume:
         # Steps this resume will run that already ran once and look risky.
         to_run = [s for s in wf.steps if s.status not in ("done", "skipped")
@@ -400,7 +409,7 @@ def _execute(args, command: str, wf, header_lines: List[str], explicit: bool, re
                                     f"Next: kinet continue{hint}"),
         )
         state.save(wf)  # keep the approval if the run is interrupted before the step
-    pre_warnings: List[Dict[str, Any]] = []
+    pre_warnings: List[Dict[str, Any]] = list(start_warnings or [])
     stale, head_changed = _stale_steps(wf) if resume else ([], False)
     if stale:
         pre_warnings.append({
@@ -491,6 +500,116 @@ def _confirm_side_effects(args, steps, verb: str, yes_argv: Optional[List[str]] 
         s.allow_rerun = True
 
 
+# ---------------------------------------------------------------------------
+# The guard: protected files and check steps. Only a person can approve.
+
+# Set while the MCP server runs a tool call: such calls can never approve.
+_MCP_MODE = False
+
+
+def _person_can_approve(args) -> bool:
+    """A person can only approve at an interactive terminal: never with --json,
+    --events, through the MCP server, or by passing --yes."""
+    from . import menu
+
+    if _MCP_MODE or _json(args) or getattr(args, "events", False):
+        return False
+    return menu.interactive()
+
+
+def _human_argv(args, fallback: List[str]) -> List[str]:
+    raw = [a for a in getattr(args, "raw_argv", []) or []
+           if a not in ("--json", "--events", "--yes", "-y")]
+    return ["kinet"] + raw if raw else fallback
+
+
+def _needs_person(args, code: str, message: str, screen: List[str], human: List[str],
+                  details: Dict[str, Any]):
+    from . import state
+
+    cmd = " ".join(human)
+    lines = screen + [
+        "",
+        "  Kinet won't do this without a person's approval, and it can only be given in an interactive",
+        "  terminal (not with --yes, --json or MCP).",
+        f"  Next: ask the user to run this in their terminal:  {cmd}",
+    ]
+    return state.KinetError(
+        code, message, 8, f"Ask the user to run this in their terminal: {cmd}",
+        warnings=[dict({"code": code, "message": message}, **details)],
+        next=[{"action": "ask_user", "argv": human,
+               "message": "Stop and ask the user. Only a person at an interactive terminal can approve "
+                          "this; --yes, --json and MCP cannot."}],
+        lines=lines, details=details,
+    )
+
+
+def _check_protected(args, wf, explicit: bool) -> None:
+    """Before a resume: refuse (exit 8) if protected files changed since the
+    last good fingerprints, unless a person at the terminal approves."""
+    from . import menu, protect, render, state
+
+    if not wf.protect:
+        return
+    now = protect.snapshot(wf.cwd, wf.protect)
+    d = protect.diff(wf.protected, now)
+    if not protect.any_change(d):
+        return
+    hint = _id_hint(wf, explicit)
+    style = _styles()[0]
+    n = protect.count(d)
+    message = (f"{n} protected file{'s' if n != 1 else ''} changed since the last step finished "
+               f"(--protect {' '.join(wf.protect)}). A person must approve this before the workflow continues.")
+    screen = render.protected_changed(style, d, wf.protect)
+    if not _person_can_approve(args):
+        human = _human_argv(args, ["kinet", "continue"] + (["--id", wf.id] if hint else []))
+        raise _needs_person(args, "protected_files_changed", message, screen, human, {"files": d})
+    render.emit(screen)
+    if not menu.ask_yes_no("  Accept these changes and continue?"):
+        raise state.KinetError("cancelled", "Stopped; nothing was run.", 1,
+                             f"Next: kinet continue{hint}   (after putting the files back)")
+    wf.protected = now
+    wf.audit.append({"at": state.now_iso(), "kind": "protected_files_changed", "files": d,
+                     "approved": "terminal"})
+    state.save(wf)
+
+
+def _guard_checks(args, wf, before: List[Dict[str, Any]], entry: Optional[Dict[str, Any]],
+                  op: str, explicit: bool) -> List[Dict[str, Any]]:
+    """After an edit is applied in memory, before it is saved: refuse (exit 8)
+    if it weakens a check step, unless a person at the terminal approves.
+    Returns the weakenings (for --dry-run, which saves nothing)."""
+    from . import menu, protect, render, state
+
+    found = protect.weakenings(before, wf.steps)
+    if not found or getattr(args, "dry_run", False):
+        return found
+    style = _styles()[0]
+    texts = [protect.weakening_text(w) for w in found]
+    message = (f"This {op} weakens a check step: {'; '.join(texts)}. A person must approve it.")
+    screen = render.check_weakened(style, found, op)
+    if not _person_can_approve(args):
+        raise _needs_person(args, "check_step_protected", message, screen,
+                            _human_argv(args, ["kinet", op]), {"weakened": found})
+    render.emit(screen)
+    if not menu.ask_yes_no("  Approve this?"):
+        raise _cancelled()
+    ids = []
+    for w in found:
+        ids.append(len(wf.audit))
+        wf.audit.append(dict(w, at=state.now_iso(), kind="check_weakened", op=op, approved="terminal"))
+    if entry is not None:
+        entry["approved"] = "terminal"
+        entry["audit"] = ids
+    # A replaced check step was approved as written: it may change protected files.
+    for w in found:
+        if w["what"] == "replaced":
+            for s in wf.steps:
+                if s.n == w["step"] and s.check:
+                    s.approved_edit = True
+    return found
+
+
 def _repair(args, command: str, edit: Callable, auto_continue: bool = True) -> int:
     """Lock, load, apply an edit, save, then continue unless told not to.
 
@@ -508,15 +627,26 @@ def _repair(args, command: str, edit: Callable, auto_continue: bool = True) -> i
         wf = state.load(wf_id, holding_lock=True)
         if wf.state == "abandoned":
             raise state.KinetError("abandoned", f"Workflow {wf.id} was abandoned; it can't be changed.", 3)
+        will_run = auto_continue and not getattr(args, "no_run", False) and not getattr(args, "dry_run", False)
+        if will_run:
+            _check_protected(args, wf, explicit)  # before changing anything
+        before = [s.to_dict() for s in wf.steps]
         result = edit(wf, explicit)
         if result is None:
             return 0
         hint = _id_hint(wf, explicit)
         lines: List[str] = result.get("lines", [])
         entry = result.get("entry")
+        weakened = _guard_checks(args, wf, before, entry, command, explicit)
         if getattr(args, "dry_run", False):
+            if weakened:
+                from . import protect
+
+                lines = lines + [_styles()[0].amber("  Needs a person's approval in a terminal: ")
+                                 + "; ".join(protect.weakening_text(w) for w in weakened)]
             if json_mode:
-                jsonout.emit(jsonout.envelope(command, True, wf, bool(hint), dry_run=True, edit=entry))
+                jsonout.emit(jsonout.envelope(command, True, wf, bool(hint), dry_run=True, edit=entry,
+                                              needs_person=bool(weakened)))
             else:
                 render.emit(lines + ["", "Dry run: nothing was saved.", "Next: the same command without --dry-run"])
             return 0
@@ -529,7 +659,8 @@ def _repair(args, command: str, edit: Callable, auto_continue: bool = True) -> i
                 render.emit(lines + ["", f"Next: kinet continue{hint}"])
             return 0
         state.save(wf)
-        return _execute(args, command, wf, lines + [""], explicit, resume=True, **result.get("run", {}))
+        return _execute(args, command, wf, lines + [""], explicit, resume=True, protected_checked=True,
+                        **result.get("run", {}))
     finally:
         lock.release()
 
@@ -560,47 +691,112 @@ def cmd_run(args) -> int:
         raise state.KinetError("usage_error", "Give the steps one way: a quoted string, -s/-o, or -f FILE.", 2,
                              "Example: kinet run -s 'npm install' -s 'npm test'")
     once: List[bool] = []
+    check: List[bool] = []
+    protect_globs: List[str] = []
     source: Optional[str] = None
     if args.text and len(args.text) == 1 and args.text[0].startswith("@"):
         saved = state.load_named(args.text[0][1:])
         commands = [s["cmd"] for s in saved["steps"]]
         once = [bool(s.get("once")) for s in saved["steps"]]
+        check = [bool(s.get("check")) for s in saved["steps"]]
+        protect_globs = [g for g in saved.get("protect") or [] if isinstance(g, str)]
         source = args.text[0]
     elif args.text:
         source = " ".join(args.text)
         commands = parser.split_steps(source)
     elif args.steps:
         commands = [c.strip() for c, _ in args.steps]
-        once = [o for _, o in args.steps]
+        once = [kind == "once" for _, kind in args.steps]
+        check = [kind == "check" for _, kind in args.steps]
         if any(not c for c in commands):
-            raise state.KinetError("usage_error", "A step given with -s or -o is empty.", 2)
+            raise state.KinetError("usage_error", "A step given with -s, -o or -c is empty.", 2)
     elif args.file:
         commands = _read_steps_file(args.file)
         source = f"-f {args.file}"
     else:
         raise state.KinetError("usage_error", "Nothing to run.", 2,
                              "Example: kinet run 'npm install && npm test'")
-    return _start_workflow(args, commands, once or [False] * len(commands), source)
+    for g in getattr(args, "protect", None) or []:
+        if g not in protect_globs:
+            protect_globs.append(g)
+    return _start_workflow(args, commands, once or [False] * len(commands), source,
+                           check or [False] * len(commands), protect_globs)
 
 
-def _start_workflow(args, commands: List[str], once: List[bool], source: Optional[str]) -> int:
-    from . import jsonout, parser, render, state
+def _run_suggestions(cwd: str, commands: List[str], once: List[bool], check: List[bool],
+                     protect_globs: List[str], matched: List[str]) -> List[Dict[str, Any]]:
+    """Warnings that suggest (never apply) check marks and protected files."""
+    import shlex
+
+    from . import protect
+
+    out: List[Dict[str, Any]] = []
+    for g in protect_globs:
+        if not any(protect.Matcher([g]).matches(f) for f in matched):
+            out.append({"code": "protect_no_match",
+                        "message": f"--protect '{g}' matches no files in this folder (yet).", "glob": g})
+    looks = [i for i, c in enumerate(commands) if not check[i] and protect.looks_like_check(c)]
+    marked = [c for c, k in zip(commands, check) if k]
+    config = protect.suggest_config(cwd, marked + [commands[i] for i in looks], protect_globs)
+    if looks or config:
+        argv = ["kinet", "run"]
+        for i, c in enumerate(commands):
+            flag = "-c" if (check[i] or i in looks) else ("-o" if once[i] else "-s")
+            argv += [flag, c]
+        for g in protect_globs + config:
+            argv += ["--protect", g]
+        suggestion = " ".join(shlex.quote(a) for a in argv)
+    if looks:
+        nums = [i + 1 for i in looks]
+        what = (f"Step {nums[0]} looks" if len(nums) == 1
+                else f"Steps {', '.join(str(n) for n in nums)} look")
+        out.append({"code": "check_suggested",
+                    "message": f"{what} like a test, lint or typecheck. Mark checks with -c so a repair "
+                               f"can't skip or change them without a person's approval: {suggestion}",
+                    "steps": nums, "argv": argv})
+    if config:
+        how = "(included in the command above)" if looks else f"To protect them as well: {suggestion}"
+        out.append({"code": "protect_suggested",
+                    "message": f"Checks depend on files nothing protects: {', '.join(config)}. {how}",
+                    "files": config, "argv": argv})
+    return out
+
+
+def _start_workflow(args, commands: List[str], once: List[bool], source: Optional[str],
+                    check: Optional[List[bool]] = None, protect_globs: Optional[List[str]] = None) -> int:
+    from . import jsonout, parser, protect, render, state
 
     json_mode = _json(args)
     cwd = os.getcwd()
     out_style, _ = _styles()
+    check = check or [False] * len(commands)
+    protect_globs = list(protect_globs or [])
+    for g in protect_globs:
+        why = protect.validate(g)
+        if why:
+            raise state.KinetError("usage_error", f"Can't protect '{g}': {why}.", 2,
+                                 "Example: kinet run --protect 'tests/**' -s 'npm ci' -c 'npm test'")
+    matched = protect.matching_files(cwd, protect_globs, limit=protect.MAX_FILES) if protect_globs else []
+    if len(matched) > protect.MAX_FILES:
+        raise state.KinetError("usage_error", f"--protect matches more than {protect.MAX_FILES} files; "
+                                            "use narrower patterns.", 2)
+    suggestions = _run_suggestions(cwd, commands, once, check, protect_globs, matched)
     if getattr(args, "dry_run", False):
         if json_mode:
-            steps = [{"n": i, "cmd": c, "builtin": bool(parser.builtin(c)), "once": o}
-                     for i, (c, o) in enumerate(zip(commands, once), 1)]
+            steps = [{"n": i, "cmd": c, "builtin": bool(parser.builtin(c)), "once": o, "check": k}
+                     for i, (c, o, k) in enumerate(zip(commands, once, check), 1)]
             jsonout.emit({"kinet": jsonout.SCHEMA, "ok": True, "command": "run", "dry_run": True,
-                          "cwd": cwd, "steps": steps, "warnings": [], "next": []})
+                          "cwd": cwd, "steps": steps, "protect": protect_globs, "protected_files": len(matched),
+                          "warnings": suggestions, "next": []})
         else:
-            render.emit(render.dry_run(out_style, commands, cwd, once))
+            render.emit(render.dry_run(out_style, commands, cwd, once, check, protect_globs, len(matched),
+                                       suggestions))
         return 0
 
     previous = state.find_current(cwd)
-    wf = state.Workflow.new(cwd, commands, source, once)
+    wf = state.Workflow.new(cwd, commands, source, once, check, protect_globs)
+    if protect_globs:
+        wf.protected = protect.snapshot(cwd, protect_globs)
     _apply_limits(args, wf)
     lock = state.WorkflowLock(wf.id).acquire()
     if getattr(args, "detach", False):
@@ -608,12 +804,14 @@ def _start_workflow(args, commands: List[str], once: List[bool], source: Optiona
     try:
         state.save(wf)
         header = render.run_header(out_style, wf)
+        if suggestions:
+            header = header[:-1] + render.warnings_lines(out_style, suggestions) + [""]
         if previous is not None:
             header = [out_style.gray(
                 f"(Workflow {previous.id} was still waiting here; it stays in history. "
                 f"Return to it with: kinet continue --id {previous.id})"
             )] + header
-        return _execute(args, "run", wf, header, explicit=False)
+        return _execute(args, "run", wf, header, explicit=False, start_warnings=suggestions)
     finally:
         lock.release()
 
@@ -777,6 +975,9 @@ def cmd_undo(args) -> int:
 
     def edit(wf, explicit):
         entry = state.undo_last(wf)
+        for i in entry.get("audit") or []:
+            if isinstance(i, int) and 0 <= i < len(wf.audit):
+                wf.audit[i]["undone"] = state.now_iso()
         return {"lines": [render.undo_line(_styles()[0], entry)], "entry": entry}
 
     return _repair(args, "undo", edit, auto_continue=False)
@@ -836,13 +1037,19 @@ def cmd_log(args) -> int:
                              "Built-in cd/export steps and steps that have not run have none.")
     with open(step.log, "rb") as f:
         data = f.read()
+    from . import protect, render
+
     if _json(args):
         jsonout.emit({"kinet": jsonout.SCHEMA, "ok": True, "command": "log", "step": step.n,
-                      "path": step.log, "text": "\n".join(runner.clean_text(data)), "warnings": [], "next": []})
+                      "path": step.log, "text": "\n".join(runner.clean_text(data)), "check_step": step.check,
+                      "guard": protect.summary(wf), "warnings": [], "next": []})
     else:
         sys.stdout.flush()
         sys.stdout.buffer.write(data)
         sys.stdout.buffer.flush()
+        guard = render.guard_lines(_styles()[1], wf)
+        if guard:  # on stderr, so the step's own output can still be piped or saved as it was
+            render.emit([""] + guard, sys.stderr)
     return 0
 
 

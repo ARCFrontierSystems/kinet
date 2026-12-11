@@ -28,7 +28,9 @@ PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"]
 INSTRUCTIONS = (
     "Kinet runs a sequence of shell commands and saves progress after every step. When a step fails, "
     "read failed_step and next in the result, repair with replace/insert/skip/retry, and the workflow "
-    "continues from the failed step; earlier successful steps are not rerun. Pass cwd as your project folder."
+    "continues from the failed step; earlier successful steps are not rerun. Pass cwd as your project folder. "
+    "If a result has error code protected_files_changed or check_step_protected (exit 8), stop and ask the "
+    "user: only a person at a terminal can approve changing protected files or weakening a check step."
 )
 
 _CWD = {"type": "string", "description": "Project folder to run in (default: the server's folder)."}
@@ -54,6 +56,12 @@ TOOLS = [
            "steps": {"type": "array", "items": {"type": "string"}, "description": "One command per step."},
            "once": {"type": "array", "items": {"type": "integer"},
                     "description": "Step numbers (in `steps`) that must never start twice, e.g. a publish."},
+           "checks": {"type": "array", "items": {"type": "integer"},
+                      "description": "Step numbers (in `steps`) that are checks (tests, lint, typecheck). "
+                                     "Skipping or changing a check later needs the user's approval."},
+           "protect": {"type": "array", "items": {"type": "string"},
+                       "description": "Files repairs must not change, e.g. tests/** or *.test.ts. Changing "
+                                      "them later needs the user's approval."},
            "cwd": _CWD, "stall": _STALL, "timeout": _TIMEOUT}),
     _tool("status", "Show every step of a workflow: state, exit code, duration, last output lines.",
           {"cwd": _CWD, "id": _ID}),
@@ -107,14 +115,22 @@ def tool_argv(name: str, a: Dict[str, Any]) -> List[str]:
         _common(a, argv, *limits)
         if a.get("command") and a.get("steps"):
             raise ToolError("Give either `command` or `steps`, not both.")
+        for glob in a.get("protect") or []:
+            argv.append(f"--protect={glob}")
         if a.get("command"):
+            if a.get("checks") or a.get("once"):
+                raise ToolError("`checks` and `once` need `steps` (one command per item), not `command`.")
             return argv + ["--", str(a["command"])]
         steps = a.get("steps") or []
         if not steps:
             raise ToolError("Give `command` or `steps`.")
         once = set(a.get("once") or [])
+        checks = set(a.get("checks") or [])
+        if once & checks:
+            raise ToolError("A step can't be both in `once` and in `checks`.")
         for i, cmd in enumerate(steps, 1):
-            argv.append(f"--once={cmd}" if i in once else f"--step={cmd}")
+            flag = "--once" if i in once else ("--check" if i in checks else "--step")
+            argv.append(f"{flag}={cmd}")
         return argv
     if name in ("status", "continue"):
         argv = [name]
@@ -169,11 +185,14 @@ def call_tool(name: str, arguments: Dict[str, Any]) -> Tuple[Dict[str, Any], int
         raise ToolError(f"cwd is not a folder: {cwd}")
     buf = io.StringIO()
     old_cwd = os.getcwd()
+    old_mode = cli._MCP_MODE
     os.chdir(cwd)
+    cli._MCP_MODE = True  # a tool call can never approve a protected change
     try:
         with contextlib.redirect_stdout(buf):
             code = cli.main(argv)
     finally:
+        cli._MCP_MODE = old_mode
         os.chdir(old_cwd)
     text = buf.getvalue().strip()
     try:

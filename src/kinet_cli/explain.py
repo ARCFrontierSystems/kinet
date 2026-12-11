@@ -68,7 +68,16 @@ def facts(wf: Workflow, step: Step) -> Dict[str, Any]:
         "remaining_steps": [{"n": s.n, "cmd": s.cmd} for s in wf.steps
                             if s.status not in ("done", "skipped") and s.n != step.n],
         "repairs": len(wf.edits),
+        "check_step": step.check,
+        "guard": _guard(wf),
+        "checks_weakened": _guard(wf)["summary"],
     }
+
+
+def _guard(wf: Workflow) -> Dict[str, Any]:
+    from . import protect
+
+    return protect.summary(wf)
 
 
 def _step_list(items: List[Dict[str, Any]], dash: str) -> str:
@@ -109,5 +118,6 @@ def lines(style: "render.Style", wf: Workflow, f: Dict[str, Any]) -> List[str]:
                f"Still to run: {_step_list(f['remaining_steps'], style.dash)}")
     if f["log"]:
         out.append(style.gray(f"Full output: kinet log {f['failed_step']}"))
+    out += render.guard_lines(style, wf)
     out += ["", "For an AI assistant: kinet explain --json"]
     return out

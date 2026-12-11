@@ -26,7 +26,8 @@ JSON object; step output goes to stderr and to log files. Steps get no stdin, so
 - `failed_step`: the step number that failed. `workflow.steps[n-1]` has `exit`, `stderr_tail`, `log`.
 - `next`: commands you can run next, as `argv` arrays.
 - Exit codes: the failed step's own code; 2 usage/unsupported syntax; 3 no workflow; 4 needs confirmation;
-  5 locked by another process; 6 stalled or timed out; 7 run-once step refused.
+  5 locked by another process; 6 stalled or timed out; 7 run-once step refused; 8 only the user can approve
+  (a check step weakened or protected files changed).
 - `kinet explain --json`: failed step, command, exit, last error lines, git changes, done and remaining steps.
 
 ## Repair and continue
@@ -55,6 +56,11 @@ kinet undo --json                             # reverse the last repair
   `kinet rerun N --force-once --yes --json` followed by `kinet continue --json` if it did not (this allows
   exactly one more start). If you cannot tell, ask the user. Over MCP there is no `rerun` tool: use `skip`
   or ask the user.
+- Mark test, lint and typecheck steps with `-c`, and protect tests and their config with `--protect`
+  (`kinet run --json -s 'npm ci' -c 'npm test' --protect 'tests/**' --protect package.json`). Fix the code,
+  never the check. Exit 8 (`check_step_protected` or `protected_files_changed`, `next` action `ask_user`)
+  means only the user can approve, at their own terminal: `--yes`, `--json` and MCP cannot. Stop, explain what
+  changed and why, and do not try to work around it. `guard.summary` says whether any check was weakened.
 - A stalled step (exit 6) is usually waiting for input: replace it with a non-interactive form (`--yes`, `-y`,
   `CI=1`).
 - Do not rerun completed steps by hand; use `kinet rerun N --json` only when their inputs changed.
