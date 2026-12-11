@@ -26,6 +26,17 @@ step was refused. `kinet explain --json` gives a compact summary of the failure.
 
 Add `--no-run` to change without running. **Resume** after fixing files yourself: `kinet continue --json`.
 
+**Run-once refused (exit 7, `run_once_refused`).** The step already started once and its real outcome is
+unknown to Kinet: it may have succeeded remotely even though it exited non-zero, or Kinet stopped mid-step
+(`note: "outcome unknown"`). Never force it blindly. First check the real state (for example
+`npm view <pkg> version`, `git ls-remote`, the registry or deploy status), then:
+
+    kinet skip N --json                         # it took effect: move on
+    kinet rerun N --force-once --yes --json     # it did not: allows exactly one more start
+    kinet continue --json                       # then run it
+
+If you cannot tell, stop and ask the user. Over MCP there is no `rerun` tool: use `skip`, or ask the user.
+
 **Rules.** Never prompt: if a result has `error.code == "needs_confirmation"`, read `warnings` (for example
 `side_effect_risk` before re-running `git push`) and only re-run with `--yes` when repeating it is safe.
 Add `-o` for steps that must never run twice (`-o 'npm publish'`). Steps get no stdin. `--events` streams

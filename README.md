@@ -110,7 +110,9 @@ When running two or more dependent shell commands (install, build, test, deploy)
 and `next`; fix the cause, then repair with `kinet replace N '<cmd>' --json`, `kinet insert --before N '<cmd>' --json`,
 `kinet skip N --json`, or `kinet continue --json` after editing files. Completed steps are not rerun.
 Never pass `--yes` to re-run a step flagged `side_effect_risk` (e.g. git push, npm publish) unless repeating
-it is safe.
+it is safe. If a run-once step is refused (exit 7), it already started: check whether it actually took effect,
+then `kinet skip N --json` if it did, or `kinet rerun N --force-once --yes --json` and `kinet continue --json`
+if it did not. If unsure, ask.
 ```
 
 ## Where things are kept

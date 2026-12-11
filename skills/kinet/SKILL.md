@@ -48,6 +48,13 @@ kinet undo --json                             # reverse the last repair
 - Never assume a prompt will be answered. If `error.code` is `needs_confirmation`, read `warnings`
   (`side_effect_risk` means the step looks like it changes something remote, such as `git push` or
   `npm publish`). Re-run with `--yes` only if repeating that step is safe.
+- A run-once step that is refused (exit 7, `run_once_refused`) already started once, and Kinet cannot know
+  whether it took effect: it may have succeeded remotely despite a non-zero exit, or Kinet stopped mid-step
+  (`note: "outcome unknown"`). Never force it blindly. Check the real state first (e.g.
+  `npm view <pkg> version`, `git ls-remote`), then `kinet skip N --json` if it took effect, or
+  `kinet rerun N --force-once --yes --json` followed by `kinet continue --json` if it did not (this allows
+  exactly one more start). If you cannot tell, ask the user. Over MCP there is no `rerun` tool: use `skip`
+  or ask the user.
 - A stalled step (exit 6) is usually waiting for input: replace it with a non-interactive form (`--yes`, `-y`,
   `CI=1`).
 - Do not rerun completed steps by hand; use `kinet rerun N --json` only when their inputs changed.
