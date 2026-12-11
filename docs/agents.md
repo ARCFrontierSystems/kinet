@@ -45,8 +45,11 @@ and their config with `--protect` (`'tests/**'`, `'*.test.ts'`, `package.json`, 
 Fix the code, not the check. Skipping or replacing a check step, or changing a protected file, returns exit
 8 with `error.code` `check_step_protected` or `protected_files_changed` (the files are listed) and a `next`
 action `ask_user`. Only a person at an interactive terminal can approve it; `--yes`, `--json` and MCP cannot,
-so do not retry with other flags or work around it. Stop, tell the user what you changed and why, and let
-them run the command shown. `guard.summary` in every result says whether any check was weakened.
+so do not retry with other flags or work around it (inserting a `cd`/`export` step before a check, abandoning
+the workflow, or starting a new one without the checks are also refused or recorded). Stop, tell the user
+what you changed and why, and let them run the command shown. `kinet explain --json` shows a stop caused by
+protected files (`stopped_for`, `protected_changes`); the error's `diff` shows what changed.
+`guard.summary` in every result says whether any check was weakened.
 
 **Rules.** Never prompt: if a result has `error.code == "needs_confirmation"`, read `warnings` (for example
 `side_effect_risk` before re-running `git push`) and only re-run with `--yes` when repeating it is safe.

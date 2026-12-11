@@ -232,14 +232,20 @@ class Engine:
         wf = self.wf
         if not wf.protect:
             return None
-        now = protect.snapshot(wf.cwd, wf.protect)
+        now = protect.snapshot(wf.cwd, wf.protect, state.copies_dir(wf.id, create=True))
         d = protect.diff(wf.protected, now)
         if not protect.any_change(d):
             return None
         if step.origin is None or step.approved_edit:
+            # Accepted, but recorded: a change made by something else while this step
+            # ran looks the same, so it is always shown in the summary.
+            wf.audit.append({"at": state.now_iso(), "kind": "changed_during_step", "step": step.n,
+                             "cmd": step.cmd, "files": d, "approved": None})
             wf.protected = now
             state.save(wf)
             return None
+        wf.guard_stop = {"at": state.now_iso(), "step": step.n, "cmd": step.cmd, "files": d}
+        state.save(wf)
         return d
 
     def _pause_requested(self) -> bool:

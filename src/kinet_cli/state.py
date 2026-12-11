@@ -105,6 +105,16 @@ def pause_path(wf_id: str) -> str:
     return os.path.join(workflows_dir(), wf_id + ".pause")
 
 
+def copies_dir(wf_id: str, create: bool = False) -> str:
+    """Copies of protected files (by content hash), so a change can be shown as a diff."""
+    path = os.path.join(state_home(), "copies", wf_id)
+    if create:
+        _ensure_dir(state_home())
+        _ensure_dir(os.path.join(state_home(), "copies"))
+        _ensure_dir(path)
+    return path
+
+
 def logs_dir(wf_id: str, create: bool = False) -> str:
     path = os.path.join(state_home(), "logs", wf_id)
     if create:
@@ -265,6 +275,8 @@ class Workflow:
     protected: Optional[Dict[str, str]] = None
     # Append-only record of approved weakenings and protected-file changes (undo never removes it).
     audit: List[Dict[str, Any]] = field(default_factory=list)
+    # Set when a repair-made step changed protected files and the run stopped for a person.
+    guard_stop: Optional[Dict[str, Any]] = None
     extra: Dict[str, Any] = field(default_factory=dict)
     # Not saved: problems noticed while loading (e.g. recovered from backup).
     warnings: List[Dict[str, str]] = field(default_factory=list, repr=False)
@@ -599,6 +611,7 @@ def remove_workflow(wf_id: str) -> None:
         except OSError:
             pass
     shutil.rmtree(logs_dir(wf_id), ignore_errors=True)
+    shutil.rmtree(copies_dir(wf_id), ignore_errors=True)
 
 
 def lock_holder(wf_id: str) -> Optional[int]:
@@ -729,6 +742,15 @@ def load_all() -> List[Workflow]:
             continue
     out.sort(key=lambda w: (w.created_at, w.created_ts, w.id), reverse=True)
     return out
+
+
+def find_replaced(cwd: str) -> Optional[Workflow]:
+    """The workflow a new run in this folder takes over from: the newest one here,
+    if it is still waiting or was abandoned (not if it finished)."""
+    for wf in load_all():
+        if context.same_dir(wf.cwd, cwd):
+            return None if wf.state == "finished" else wf
+    return None
 
 
 def find_current(cwd: str) -> Optional[Workflow]:

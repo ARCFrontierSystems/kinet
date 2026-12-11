@@ -51,13 +51,15 @@ _CHECK_RE = re.compile(
 # Config files that change what a check checks, by tool. Suggested for
 # --protect when a check step uses that tool and the file exists.
 _CONFIG_FILES = [
-    (re.compile(r"\b(?:npm|pnpm|yarn|bun|npx|jest|vitest|mocha|eslint|playwright)\b"),
-     ["package.json", "jest.config.*", "vitest.config.*", ".mocharc*", "playwright.config.*",
-      ".eslintrc*", "eslint.config.*", "tsconfig.json"]),
-    (re.compile(r"\btsc\b"), ["tsconfig.json", "tsconfig.*.json"]),
-    (re.compile(r"\b(?:pytest|tox|nox|unittest|mypy|pyright|ruff|flake8|pylint)\b"),
-     ["pyproject.toml", "pytest.ini", "setup.cfg", "tox.ini", "noxfile.py", "conftest.py", "mypy.ini",
-      "ruff.toml", ".flake8", ".pylintrc", "pyrightconfig.json"]),
+    (re.compile(r"\b(?:npm|pnpm|yarn|bun|npx)\b"), ["package.json"]),
+    (re.compile(r"\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?tests?\b|\b(?:jest|vitest|mocha|playwright)\b"),
+     ["jest.config.*", "vitest.config.*", ".mocharc*", "playwright.config.*"]),
+    (re.compile(r"\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?lint\b|\beslint\b"), [".eslintrc*", "eslint.config.*"]),
+    (re.compile(r"\btsc\b|\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?type-?check\b"), ["tsconfig.json", "tsconfig.*.json"]),
+    (re.compile(r"\b(?:pytest|tox|nox|unittest)\b"),
+     ["pyproject.toml", "pytest.ini", "setup.cfg", "tox.ini", "conftest.py"]),
+    (re.compile(r"\b(?:mypy|pyright|ruff|flake8|pylint)\b"),
+     ["pyproject.toml", "setup.cfg", "mypy.ini", "ruff.toml", ".flake8", ".pylintrc", "pyrightconfig.json"]),
     (re.compile(r"\bcargo\b"), ["Cargo.toml"]),
     (re.compile(r"\bgo\s"), ["go.mod"]),
     (re.compile(r"\bmake\b"), ["Makefile", "GNUmakefile"]),
@@ -66,6 +68,9 @@ _CONFIG_FILES = [
     (re.compile(r"\b(?:rspec|rake)\b"), [".rspec", "Rakefile"]),
 ]
 _TEST_DIRS = ("tests", "test", "__tests__", "spec")
+
+
+KNOWN_CONFIG = {g for _, globs in _CONFIG_FILES for g in globs}
 
 
 def looks_like_check(cmd: str) -> bool:
@@ -215,9 +220,91 @@ def matching_files(root: str, patterns: Sequence[str], limit: Optional[int] = No
     return sorted(found)
 
 
-def snapshot(root: str, patterns: Sequence[str]) -> Dict[str, str]:
-    """{relative path: content hash} for every protected file."""
-    return {rel: _hash_file(os.path.join(root, rel)) for rel in matching_files(root, patterns)}
+COPY_LIMIT = 1 << 20  # files up to 1 MiB are copied (to the state folder) so changes can be shown as a diff
+
+
+def _hash_and_copy(path: str, store: Optional[str]) -> str:
+    if store is None or os.path.islink(path):
+        return _hash_file(path)
+    try:
+        if os.path.getsize(path) > COPY_LIMIT:
+            return _hash_file(path)
+        with open(path, "rb") as f:
+            data = f.read(COPY_LIMIT + 1)
+    except OSError as e:
+        return f"unreadable:{e.errno}"
+    digest = hashlib.sha256(data).hexdigest()
+    target = os.path.join(store, digest)
+    if not os.path.exists(target):
+        tmp = target + f".{os.getpid()}.tmp"
+        try:
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "wb") as f:
+                f.write(data)
+            os.replace(tmp, target)
+        except OSError:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+    return digest
+
+
+def snapshot(root: str, patterns: Sequence[str], store: Optional[str] = None) -> Dict[str, str]:
+    """{relative path: content hash} for every protected file. With `store` (a folder in
+    Kinet's state folder, never the project), small files are also copied there by hash."""
+    return {rel: _hash_and_copy(os.path.join(root, rel), store) for rel in matching_files(root, patterns)}
+
+
+def _text(data: Optional[bytes]) -> Optional[List[str]]:
+    if data is None or b"\0" in data[:8192]:
+        return None
+    try:
+        return data.decode("utf-8").splitlines()
+    except UnicodeDecodeError:
+        return None
+
+
+def _read(path: str) -> Optional[bytes]:
+    try:
+        if os.path.islink(path) or os.path.getsize(path) > COPY_LIMIT:
+            return None
+        with open(path, "rb") as f:
+            return f.read()
+    except OSError:
+        return None
+
+
+def diff_lines(root: str, store: Optional[str], old: Optional[Dict[str, str]], d: Dict[str, List[str]],
+               indent: str = "      ", per_file: int = 30, total: int = 120) -> List[str]:
+    """A short unified diff of protected files against the copies saved earlier."""
+    import difflib
+
+    old = old or {}
+    out: List[str] = []
+
+    def saved(rel: str) -> Optional[bytes]:
+        h = old.get(rel)
+        if not store or not h or ":" in h:
+            return None
+        return _read(os.path.join(store, h))
+
+    for what in ("changed", "added", "deleted"):
+        for rel in d.get(what, []):
+            if len(out) >= total:
+                out.append(f"{indent}... (more changes not shown)")
+                return out
+            before = _text(saved(rel)) if what != "added" else []
+            after = _text(_read(os.path.join(root, rel))) if what != "deleted" else []
+            if before is None or after is None:
+                why = "no earlier copy to compare" if before is None and what != "added" else "binary or large file"
+                out.append(f"{indent}{rel}: ({why})")
+                continue
+            body = list(difflib.unified_diff(before, after, f"a/{rel}", f"b/{rel}", n=1, lineterm=""))
+            if len(body) > per_file:
+                body = body[:per_file] + [f"... ({len(body) - per_file} more diff lines)"]
+            out += [indent + line for line in body]
+    return out
 
 
 def diff(old: Optional[Dict[str, str]], new: Dict[str, str]) -> Dict[str, List[str]]:
@@ -259,6 +346,8 @@ def weakenings(before: List[Dict[str, Any]], after: List[Any]) -> List[Dict[str,
     """
     now = {s.sid: s for s in after if s.sid}
     out: List[Dict[str, Any]] = []
+    setup_before = _setup([(b.get("sid"), b.get("cmd", ""), b.get("status"), b.get("check")) for b in before])
+    setup_after = _setup([(a.sid, a.cmd, a.status, a.check) for a in after])
     for b in before:
         if not b.get("check"):
             continue
@@ -277,6 +366,26 @@ def weakenings(before: List[Dict[str, Any]], after: List[Any]) -> List[Dict[str,
             out.append(dict(base, what="skipped"))
         if a.status == "done" and b.get("status") != "done":
             out.append(dict(base, what="marked done without running"))
+        old, new = setup_before.get(sid, ()), setup_after.get(sid, ())
+        if a.check and old != new:
+            added = [c for c in new if c not in old]
+            removed = [c for c in old if c not in new]
+            out.append(dict(base, what="setup changed", added=added, removed=removed))
+    return out
+
+
+def _setup(steps: List[Any]) -> Dict[str, tuple]:
+    """For each check step: the built-in cd/export steps that run before it.
+    These change where and with which environment the check runs."""
+    from .parser import builtin
+
+    seen: List[str] = []
+    out: Dict[str, tuple] = {}
+    for sid, cmd, status, check in steps:
+        if check and sid:
+            out[sid] = tuple(seen)
+        if status != "skipped" and builtin(cmd or ""):
+            seen.append(cmd)
     return out
 
 
@@ -284,29 +393,27 @@ def weakening_text(w: Dict[str, Any]) -> str:
     what = w["what"]
     if what == "replaced":
         return f"step {w['step']} replaced ('{w['cmd']}' -> '{w['to']}')"
+    if what == "setup changed":
+        parts = [f"added '{c}'" for c in w.get("added") or []] + [f"removed '{c}'" for c in w.get("removed") or []]
+        how = ", ".join(parts) or "reordered"
+        return f"step {w['step']} ('{w['cmd']}') would run with different cd/export steps before it: {how}"
     return f"step {w['step']} {what} ('{w['cmd']}')"
 
 
 def suggest_config(root: str, check_cmds: List[str], patterns: Sequence[str]) -> List[str]:
-    """Existing config and test folders that checks depend on but nothing protects."""
+    """Config files that checks read (whether or not they exist yet: creating one can
+    change what a check checks) and existing test folders that nothing protects."""
     m = Matcher(patterns)
-    wanted: List[str] = []
+    given = {_normalize(p) for p in patterns}
+    out: List[str] = []
     for cmd in check_cmds:
         for tool, globs in _CONFIG_FILES:
             if tool.search(cmd):
                 for g in globs:
-                    if g not in wanted:
-                        wanted.append(g)
-    out: List[str] = []
-    try:
-        names = sorted(os.listdir(root))
-    except OSError:
-        return []
-    for g in wanted:
-        for name in names:
-            if fnmatch.fnmatchcase(name, g) and os.path.isfile(os.path.join(root, name)) \
-                    and not m.matches(name) and name not in out:
-                out.append(name)
+                    literal = not any(c in g for c in "*?[")
+                    if g in out or g in given or (literal and m.matches(g)):
+                        continue
+                    out.append(g)
     if check_cmds:
         for d in _TEST_DIRS:
             if os.path.isdir(os.path.join(root, d)) and not m.matches(d + "/x") and d + "/**" not in out:
@@ -327,11 +434,30 @@ def _approver(entry: Dict[str, Any]) -> str:
     return "approved in terminal" if entry.get("approved") == "terminal" else "not approved"
 
 
+def stop_text(stop: Dict[str, Any]) -> str:
+    return (f"Step {stop.get('step')} was added or edited by a repair and changed "
+            f"{_files(stop)}; a person must approve this in a terminal.")
+
+
+def _files(entry: Dict[str, Any]) -> str:
+    n = count(entry.get("files") or {})
+    return f"{n} protected file{'s' if n != 1 else ''}"
+
+
 def audit_text(entry: Dict[str, Any]) -> str:
-    if entry.get("kind") == "protected_files_changed":
-        n = count(entry.get("files") or {})
+    kind = entry.get("kind")
+    if kind == "protected_files_changed":
         by = f" by step {entry['step']}" if entry.get("step") else ""
-        what = f"{n} protected file{'s' if n != 1 else ''} changed{by}"
+        what = f"{_files(entry)} changed{by}"
+    elif kind == "changed_during_step":
+        return f"{_files(entry)} changed during step {entry.get('step')} (an original step; not reviewed)"
+    elif kind == "protection_dropped":
+        parts = []
+        if entry.get("checks"):
+            parts.append("checks " + ", ".join(f"'{c}'" for c in entry["checks"]))
+        if entry.get("protect"):
+            parts.append("--protect " + " ".join(entry["protect"]))
+        what = f"started without workflow {entry.get('from')}'s {' and '.join(parts)}"
     else:
         what = weakening_text(entry)
     text = f"{what} ({_approver(entry)}"
@@ -340,19 +466,25 @@ def audit_text(entry: Dict[str, Any]) -> str:
 
 def summary(wf: Any) -> Dict[str, Any]:
     """The guard section of --json output, plus the one plain line people see."""
-    active = [e for e in wf.audit if not e.get("undone")]
-    undone = [e for e in wf.audit if e.get("undone")]
+    notices = [e for e in wf.audit if e.get("kind") == "changed_during_step"]
+    weak = [e for e in wf.audit if e.get("kind") != "changed_during_step"]
+    active = [e for e in weak if not e.get("undone")]
+    undone = [e for e in weak if e.get("undone")]
     if active:
         line = "Checks weakened: " + "; ".join(audit_text(e) for e in active)
     else:
         line = "Checks weakened: none"
     if undone:
         line += f"  ({len(undone)} approved change{'s' if len(undone) != 1 else ''} later undone)"
+    if notices:
+        line += "  " + "Also: " + "; ".join(audit_text(e) for e in notices)
     return {
         "check_steps": [s.n for s in wf.steps if s.check],
         "protect": list(wf.protect),
         "protected_files": len(wf.protected or {}),
         "repairs": [dict(e, text=audit_text(e)) for e in wf.audit],
         "weakened": [audit_text(e) for e in active],
+        "changed_during_original_steps": [audit_text(e) for e in notices],
+        "stopped": getattr(wf, "guard_stop", None),
         "summary": line,
     }

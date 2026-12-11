@@ -91,25 +91,31 @@ test. Kinet can refuse that:
 kinet run -s 'npm ci' -s 'npm run build' -c 'npm test' --protect 'tests/**' --protect package.json
 ```
 
-- `-c 'cmd'` marks a **check step** (a test, lint or typecheck). Skipping it, replacing its command, or any
-  other edit that would weaken it (including through `kinet undo`) needs a person's approval.
+- `-c 'cmd'` marks a **check step** (a test, lint or typecheck). Skipping it, replacing its command, adding,
+  changing or removing a `cd`/`export` step before it (which changes where or how it runs), abandoning the
+  workflow before it passes, or any other edit that would weaken it (including through `kinet undo`) needs a
+  person's approval.
 - `--protect GLOB` names **protected files**. Kinet fingerprints them (works outside git too) when the run
   starts and after every step. If they changed before a resume, or a step that a repair added or edited
-  changed them, Kinet stops and lists the exact files. Steps from the original run may update them.
+  changed them, Kinet stops and shows the exact files with a short diff (`kinet explain` shows it again).
+  Steps from the original run may update them, but that is always shown in the summary, because a change
+  made by something else while such a step runs looks the same.
 - Patterns are relative to the workflow's folder. One without a slash (`*.test.ts`) matches at any depth;
   `tests/**` matches everything under `tests/`. `.git` and `node_modules` are skipped unless named.
 - **Only a person can approve**, by answering a question in an interactive terminal. `--yes`, `--json`,
   `--events`, detached runs and the MCP server can't. Agents get exit **8** with the error
   `protected_files_changed` or `check_step_protected`, and a `next` hint telling them to stop and ask you.
 - Kinet suggests `-c` for commands that look like tests (`npm test`, `pytest`, `go test`, …) and suggests
-  protecting the config files those checks read (`package.json`, `pytest.ini`, …). It never applies them on
-  its own.
+  protecting the config files those checks read (`package.json`, `pytest.ini`, …), including ones that don't
+  exist yet, since creating one can change what a check does. It never applies them on its own.
+- Starting a new workflow in the same folder with fewer checks or protected files than the one still waiting
+  (or abandoned) there is allowed, but recorded and shown in the new workflow's summary.
 - Every approval is recorded. The summary, `kinet status`, `kinet log`, `kinet explain` and the JSON
   output end with a plain line such as `Checks weakened: none` or
   `Checks weakened: step 3 skipped ('npm test') (approved in terminal)`.
 
 This is a guard rail and a record, not a security boundary. Protection only exists if whoever starts the
-workflow sets it, and anything running as your user (including an agent with a shell) can still edit files
+workflow sets it (and dropping it later is recorded), and anything running as your user (including an agent with a shell) can still edit files
 and run tests outside Kinet, edit Kinet's state folder, or fake a terminal. What it guarantees is that a
 check can't be weakened *through Kinet* without a person saying yes, and that any approved weakening shows up.
 
@@ -155,7 +161,8 @@ and ask the user; do not try to work around it.
 ## Where things are kept
 
 Workflow state and logs live in `$KINET_HOME`, else `$XDG_STATE_HOME/kinet`, else
-`~/.local/state/kinet` (macOS too), with private permissions. Nothing is ever written into your project.
+`~/.local/state/kinet` (macOS too), with private permissions. For `--protect`, copies of protected files up to
+1 MiB are kept there too (to show diffs). Nothing is ever written into your project.
 `kinet clean` removes old finished workflows; `kinet doctor` checks the setup.
 
 ## Shell integration

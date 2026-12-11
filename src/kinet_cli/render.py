@@ -385,15 +385,16 @@ def protect_line(style: Style, globs: List[str], count: int, indent: str = "  ")
     return style.gray(f"{indent}Protected: {', '.join(globs)}  ({count} file{'s' if count != 1 else ''} now)")
 
 
-def protected_changed(style: Style, d: dict, globs: List[str]) -> List[str]:
-    """Protected files changed since the last step finished."""
+def protected_changed(style: Style, d: dict, globs: List[str], changes: Optional[List[str]] = None) -> List[str]:
+    """Protected files changed since the last step finished, with a short diff."""
     from . import protect
 
     n = protect.count(d)
     return [
         f"{style.warn_mark()} {n} protected file{'s' if n != 1 else ''} changed since the last step finished "
         f"(--protect {' '.join(globs)}):",
-    ] + protect.change_lines(d) + [
+    ] + protect.change_lines(d) + ([""] + [style.gray(x) if not x.strip().startswith(("+", "-")) else x
+                                           for x in changes] + [""] if changes else []) + [
         "  Tests and their config are protected so a repair can't make a check pass by weakening it.",
     ]
 
@@ -401,7 +402,9 @@ def protected_changed(style: Style, d: dict, globs: List[str]) -> List[str]:
 def check_weakened(style: Style, found: List[dict], op: str) -> List[str]:
     from . import protect
 
-    return [f"{style.warn_mark()} This {op} would weaken a check step:"] + [
+    head = ("Abandoning this workflow would drop check steps that have not passed:" if op == "abandon"
+            else f"This {op} would weaken a check step:")
+    return [f"{style.warn_mark()} {head}"] + [
         f"    {protect.weakening_text(w)}" for w in found
     ] + ["  Check steps are protected so a repair can't make a failing check pass by removing it."]
 
@@ -454,8 +457,10 @@ def after_run(style: Style, wf: Workflow, outcome: runner.Outcome, id_hint: str 
 
         changes = outcome.protected_changes or {}
         n = protect.count(changes)
+        diff = protect.diff_lines(wf.cwd, state.copies_dir(wf.id), wf.protected, changes)
         return ["", f"{style.warn_mark()} Step {outcome.protected_step} was added or edited by a repair, and it "
-                    f"changed {n} protected file{'s' if n != 1 else ''}:"] + protect.change_lines(changes) + [
+                    f"changed {n} protected file{'s' if n != 1 else ''}:"] + protect.change_lines(changes) + (
+            [""] + diff + [""] if diff else []) + [
             "  Stopped so a person can check this.",
             "",
             _next("kinet continue", id_hint) + style.gray("   (in a terminal: you will be asked to approve)"),

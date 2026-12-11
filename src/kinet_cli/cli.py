@@ -525,9 +525,11 @@ def _human_argv(args, fallback: List[str]) -> List[str]:
 
 def _needs_person(args, code: str, message: str, screen: List[str], human: List[str],
                   details: Dict[str, Any]):
+    import shlex
+
     from . import state
 
-    cmd = " ".join(human)
+    cmd = " ".join(shlex.quote(a) for a in human)
     lines = screen + [
         "",
         "  Kinet won't do this without a person's approval, and it can only be given in an interactive",
@@ -551,26 +553,36 @@ def _check_protected(args, wf, explicit: bool) -> None:
 
     if not wf.protect:
         return
-    now = protect.snapshot(wf.cwd, wf.protect)
+    store = state.copies_dir(wf.id, create=True)
+    now = protect.snapshot(wf.cwd, wf.protect, store)
     d = protect.diff(wf.protected, now)
     if not protect.any_change(d):
+        if wf.guard_stop:
+            wf.guard_stop = None  # the files were put back
+            state.save(wf)
         return
     hint = _id_hint(wf, explicit)
     style = _styles()[0]
     n = protect.count(d)
     message = (f"{n} protected file{'s' if n != 1 else ''} changed since the last step finished "
                f"(--protect {' '.join(wf.protect)}). A person must approve this before the workflow continues.")
-    screen = render.protected_changed(style, d, wf.protect)
+    changes = protect.diff_lines(wf.cwd, store, wf.protected, d)
+    screen = render.protected_changed(style, d, wf.protect, changes)
     if not _person_can_approve(args):
         human = _human_argv(args, ["kinet", "continue"] + (["--id", wf.id] if hint else []))
-        raise _needs_person(args, "protected_files_changed", message, screen, human, {"files": d})
+        raise _needs_person(args, "protected_files_changed", message, screen, human,
+                            {"files": d, "diff": "\n".join(protect.diff_lines(wf.cwd, store, wf.protected, d, indent=""))})
     render.emit(screen)
     if not menu.ask_yes_no("  Accept these changes and continue?"):
         raise state.KinetError("cancelled", "Stopped; nothing was run.", 1,
                              f"Next: kinet continue{hint}   (after putting the files back)")
     wf.protected = now
-    wf.audit.append({"at": state.now_iso(), "kind": "protected_files_changed", "files": d,
-                     "approved": "terminal"})
+    entry: Dict[str, Any] = {"at": state.now_iso(), "kind": "protected_files_changed", "files": d,
+                             "approved": "terminal"}
+    if wf.guard_stop:
+        entry["step"] = wf.guard_stop.get("step")
+        wf.guard_stop = None
+    wf.audit.append(entry)
     state.save(wf)
 
 
@@ -608,6 +620,27 @@ def _guard_checks(args, wf, before: List[Dict[str, Any]], entry: Optional[Dict[s
                 if s.n == w["step"] and s.check:
                     s.approved_edit = True
     return found
+
+
+def _guard_abandon(args, wf) -> None:
+    """Abandoning a workflow whose checks have not passed drops those checks."""
+    from . import menu, protect, render, state
+
+    found = [{"step": s.n, "cmd": s.cmd, "what": "abandoned before passing"}
+             for s in wf.steps if s.check and s.status not in ("done", "skipped")]
+    if not found or wf.closed:
+        return
+    texts = [protect.weakening_text(w) for w in found]
+    message = f"Abandoning this workflow drops check steps that have not passed: {'; '.join(texts)}."
+    screen = render.check_weakened(_styles()[0], found, "abandon")
+    if not _person_can_approve(args):
+        raise _needs_person(args, "check_step_protected", message, screen,
+                            _human_argv(args, ["kinet", "abandon"]), {"weakened": found})
+    render.emit(screen)
+    if not menu.ask_yes_no("  Approve this?"):
+        raise _cancelled()
+    for w in found:
+        wf.audit.append(dict(w, at=state.now_iso(), kind="check_weakened", op="abandon", approved="terminal"))
 
 
 def _repair(args, command: str, edit: Callable, auto_continue: bool = True) -> int:
@@ -723,6 +756,26 @@ def cmd_run(args) -> int:
                            check or [False] * len(commands), protect_globs)
 
 
+def _protection_dropped(prev, commands: List[str], check: List[bool],
+                        protect_globs: List[str]) -> Optional[Dict[str, Any]]:
+    """A new run that has fewer checks or protected patterns than the workflow it takes over from."""
+    if prev is None:
+        return None
+    new_checks = {c for c, k in zip(commands, check) if k}
+    checks = [s.cmd for s in prev.steps if s.check and s.cmd not in new_checks]
+    globs = [g for g in prev.protect if g not in protect_globs]
+    if not checks and not globs:
+        return None
+    parts = []
+    if checks:
+        parts.append("check step" + ("s " if len(checks) != 1 else " ") + ", ".join(f"'{c}'" for c in checks))
+    if globs:
+        parts.append("--protect " + " ".join(globs))
+    return {"code": "protection_dropped", "from": prev.id, "checks": checks, "protect": globs,
+            "message": f"Workflow {prev.id} in this folder ({prev.state}) had {' and '.join(parts)}, which this "
+                       f"run does not. This is recorded in this workflow's 'Checks weakened' line."}
+
+
 def _run_suggestions(cwd: str, commands: List[str], once: List[bool], check: List[bool],
                      protect_globs: List[str], matched: List[str]) -> List[Dict[str, Any]]:
     """Warnings that suggest (never apply) check marks and protected files."""
@@ -732,6 +785,8 @@ def _run_suggestions(cwd: str, commands: List[str], once: List[bool], check: Lis
 
     out: List[Dict[str, Any]] = []
     for g in protect_globs:
+        if g in protect.KNOWN_CONFIG:
+            continue  # protecting a config file that does not exist yet is the point
         if not any(protect.Matcher([g]).matches(f) for f in matched):
             out.append({"code": "protect_no_match",
                         "message": f"--protect '{g}' matches no files in this folder (yet).", "glob": g})
@@ -781,6 +836,9 @@ def _start_workflow(args, commands: List[str], once: List[bool], source: Optiona
         raise state.KinetError("usage_error", f"--protect matches more than {protect.MAX_FILES} files; "
                                             "use narrower patterns.", 2)
     suggestions = _run_suggestions(cwd, commands, once, check, protect_globs, matched)
+    dropped = _protection_dropped(state.find_replaced(cwd), commands, check, protect_globs)
+    if dropped:
+        suggestions.insert(0, dropped)
     if getattr(args, "dry_run", False):
         if json_mode:
             steps = [{"n": i, "cmd": c, "builtin": bool(parser.builtin(c)), "once": o, "check": k}
@@ -796,7 +854,10 @@ def _start_workflow(args, commands: List[str], once: List[bool], source: Optiona
     previous = state.find_current(cwd)
     wf = state.Workflow.new(cwd, commands, source, once, check, protect_globs)
     if protect_globs:
-        wf.protected = protect.snapshot(cwd, protect_globs)
+        wf.protected = protect.snapshot(cwd, protect_globs, state.copies_dir(wf.id, create=True))
+    if dropped:
+        wf.audit.append({"at": state.now_iso(), "kind": "protection_dropped", "from": dropped["from"],
+                         "checks": dropped["checks"], "protect": dropped["protect"], "approved": None})
     _apply_limits(args, wf)
     lock = state.WorkflowLock(wf.id).acquire()
     if getattr(args, "detach", False):
@@ -1088,6 +1149,7 @@ def cmd_abandon(args) -> int:
         raise
     try:
         wf = state.load(wf_id, holding_lock=True)
+        _guard_abandon(args, wf)
         wf.state = "abandoned"
         state.save(wf)
     finally:
@@ -1115,12 +1177,13 @@ def cmd_clean(args) -> int:
             old.append(wf)
     known = set(state.list_ids())
     orphans = []
-    logs_root = os.path.join(state.state_home(), "logs")
-    if os.path.isdir(logs_root):
-        for name in os.listdir(logs_root):
-            path = os.path.join(logs_root, name)
-            if name not in known and os.path.isdir(path) and os.path.getmtime(path) <= cutoff.timestamp():
-                orphans.append(path)
+    for folder in ("logs", "copies"):
+        root = os.path.join(state.state_home(), folder)
+        if os.path.isdir(root):
+            for name in os.listdir(root):
+                path = os.path.join(root, name)
+                if name not in known and os.path.isdir(path) and os.path.getmtime(path) <= cutoff.timestamp():
+                    orphans.append(path)
     if not args.dry_run:
         for wf in old:
             state.remove_workflow(wf.id)

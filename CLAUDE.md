@@ -191,7 +191,7 @@ Every command acts on the **current workflow** (the newest workflow whose `cwd` 
 
 ## 6. State, checkpointing and recovery (`state.py`, `context.py`)
 
-One JSON file per workflow: `workflows/<id>.json`, lock `workflows/<id>.lock`, logs `logs/<id>/<n>.log`, plus `stats.json` and `saved/<name>.json` in the state folder. Files are created with mode 600, folders 700. Nothing is ever written into the user's project.
+One JSON file per workflow: `workflows/<id>.json`, lock `workflows/<id>.lock`, logs `logs/<id>/<n>.log`, copies of protected files `copies/<id>/<sha256>` (files up to 1 MiB, to show diffs), plus `stats.json` and `saved/<name>.json` in the state folder. Files are created with mode 600, folders 700. Nothing is ever written into the user's project.
 
 **Workflow ID:** sortable, e.g. `20261210-1432-k7q2` (date-time + 4 random base36 chars).
 
@@ -241,20 +241,26 @@ Before **retrying**, **rerunning**, or **continuing into** a step that has alrea
 
 ### Check steps and protected files (added 2026-12-11, owner decision)
 - **Check steps** (`-c`, `check: true`): a test, lint or typecheck. An edit weakens one if it removes it,
-  unmarks it, changes its command, skips it, or makes it `done` without running it. This is judged by comparing
-  the steps before and after every edit (matched by a stable `sid`), so it also covers `undo` and the menus.
-  Retry, rerun and inserting steps are free.
+  unmarks it, changes its command, skips it, makes it `done` without running it, or changes the built-in
+  `cd`/`export` steps before it. This is judged by comparing the steps before and after every edit (matched by
+  a stable `sid`), so it also covers `undo` and the menus. Retry, rerun and inserting other steps are free.
+  Abandoning a workflow whose check steps have not passed also needs approval.
 - **Protected files** (`--protect GLOB`, saved as `protect`): `.gitignore`-like patterns relative to the
   workflow's folder (`*.test.ts` at any depth, `tests/**` anchored). `.git` and `node_modules` are skipped
   unless named; symlinks are not followed; more than 50,000 matches is a usage error. Kinet saves a SHA-256 per
-  file (`protected`) at the start and after each step. Steps from the original run (`origin` absent) or made
-  by an approved edit may change them (the fingerprints are updated). A step added or edited by a repair
-  that changes them stops the run (exit 8). Before any resume, changes since the last fingerprints need approval.
+  file (`protected`) at the start and after each step, and copies small files to `copies/<id>/` so changes
+  can be shown as a diff. Steps from the original run (`origin` absent) or made by an approved edit may change
+  them (the fingerprints are updated), but this is recorded as `changed_during_step` and shown, because a
+  concurrent edit looks the same. A step added or edited by a repair that changes them stops the run (exit 8,
+  `guard_stop`, explained by `kinet explain`). Before any resume, changes since the last fingerprints need
+  approval.
+- A new run in a folder whose newest workflow is waiting or abandoned and had more checks or protected
+  patterns is allowed, with warning `protection_dropped`, recorded in the new workflow's audit.
 - **Approval** is a `[y/N]` question in an interactive terminal only. Otherwise exit 8 with
   `protected_files_changed` (with `files`) or `check_step_protected` (with `weakened`) and a `next` action
   `ask_user`. Approvals are appended to `audit` (never removed; `undo` marks them `undone`).
-- Kinet **suggests** `-c` for test-like commands and `--protect` for the config files checks read; it never
-  applies them. Every JSON result has a `guard` section, and the summary, `status`, `log` and `explain` show
+- Kinet **suggests** `-c` for test-like commands and `--protect` for the config files checks read (even ones
+  that don't exist yet); it never applies them. Every JSON result has a `guard` section, and the summary, `status`, `log` and `explain` show
   `Checks weakened: none` or what was weakened and who approved it.
 - This is a guard rail and an audit trail, not a security boundary: anything running as the same user can
   edit files and Kinet's state, or fake a terminal. The docs must say so.
@@ -533,7 +539,8 @@ All time:   118 workflows · about 14.6 hours not rerun
 
 - `"kinet": 1` is the schema version. Within version 1, fields may be added, never removed or renamed.
 - Warning codes: `stale_context`, `side_effect_risk`, `env_not_saved`, `recovered_from_backup`, `stalled`, `run_once_refused`,
-  `protected_files_changed`, `check_step_protected`, `check_suggested`, `protect_suggested`, `protect_no_match`.
+  `protected_files_changed`, `check_step_protected`, `check_suggested`, `protect_suggested`, `protect_no_match`,
+  `protection_dropped`.
 - Errors: `{"kinet":1,"ok":false,"error":{"code":"...","message":"..."}}` with the matching exit code.
 - `kinet explain --json` returns `{failed_step, cmd, exit, stderr_tail, git_changes, cwd, done_steps, remaining_steps}`.
 - `--events`: one JSON line per event on stdout: `step_started`, `step_output` (chunk), `step_finished`, `step_stalled`, `workflow_finished`.

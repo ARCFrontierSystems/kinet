@@ -181,7 +181,10 @@ class ProtectedFilesTests(GuardCase):
         self.assertNotIn("protected", p.stderr)
         proc, data = self.kinet_json("replace", "3", "true")
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertEqual(data["guard"]["summary"], "Checks weakened: none")
+        # Accepted, but always shown: an edit by something else during the step would look the same.
+        self.assertTrue(data["guard"]["summary"].startswith("Checks weakened: none"))
+        self.assertIn("1 protected file changed during step 1 (an original step; not reviewed)",
+                      data["guard"]["summary"])
 
     def test_no_match_warns(self):
         proc, data = self.kinet_json("run", "--protect", "spec/**", "-s", "true")
@@ -336,3 +339,154 @@ class OldStateTests(GuardCase):
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertEqual(data["guard"]["summary"], "Checks weakened: none")
         self.assertEqual(self.read_lines("c"), ["a"])
+
+
+class SetupStepTests(GuardCase):
+    """cd/export steps change where and how a check runs."""
+
+    def run_with_check(self):
+        p = self.kinet("run", "-s", "true", "-c", 'test -n "$SKIP_TESTS" || exit 1', "-s", "echo c >> c")
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+
+    def test_inserted_export_before_a_check(self):
+        self.run_with_check()
+        proc, data = self.kinet_json("insert", "--before", "2", "export SKIP_TESTS=1")
+        self.assert_needs_person(proc, data, "check_step_protected")
+        self.assertEqual(data["error"]["weakened"][0]["what"], "setup changed")
+        self.assertEqual(len(self.steps()), 3)
+
+    def test_inserted_cd_before_a_check(self):
+        os.makedirs(os.path.join(self.work, "elsewhere"))
+        self.write("elsewhere/pass")
+        p = self.kinet("run", "-s", "true", "-c", "test -f pass")
+        self.assertEqual(p.returncode, 1)
+        proc, data = self.kinet_json("insert", "--before", "2", "cd elsewhere")
+        self.assert_needs_person(proc, data, "check_step_protected")
+
+    def test_changing_or_skipping_an_existing_setup_step(self):
+        p = self.kinet("run", "-s", "export MODE=strict", "-c", 'test "$MODE" = loose', "-s", "true")
+        self.assertEqual(p.returncode, 1)
+        for argv in (("replace", "1", "export MODE=loose"), ("insert", "--after", "1", "export MODE=loose"),
+                     ("insert", "--before", "1", "export MODE=loose")):
+            proc, data = self.kinet_json(*argv)
+            self.assert_needs_person(proc, data, "check_step_protected")
+
+    def test_export_after_the_check_is_free(self):
+        self.run_with_check()
+        proc, _ = self.kinet_json("insert", "--after", "2", "export LATER=1", "--no-run")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+
+class ConfigSuggestionTests(GuardCase):
+    def test_absent_config_files_are_suggested(self):
+        _, data = self.kinet_json("run", "--dry-run", "-c", "pytest")
+        files = {w["code"]: w for w in data["warnings"]}["protect_suggested"]["files"]
+        for name in ("pytest.ini", "conftest.py", "pyproject.toml", "tox.ini", "setup.cfg"):
+            self.assertIn(name, files)
+        self.assertIn("tests/**", files)  # an existing test folder
+        _, data = self.kinet_json("run", "--dry-run", "-c", "go test ./...")
+        files = {w["code"]: w for w in data["warnings"]}["protect_suggested"]["files"]
+        self.assertNotIn("jest.config.*", files)
+
+    def test_protecting_an_absent_config_file_catches_its_creation(self):
+        _, data = self.kinet_json("run", "--protect", "pytest.ini", "-s", "true", "-c", "false")
+        self.assertNotIn("protect_no_match", [w["code"] for w in data["warnings"]])
+        self.write("pytest.ini", "[pytest]\naddopts = -k nothing\n")
+        proc, data = self.kinet_json("continue")
+        self.assert_needs_person(proc, data, "protected_files_changed")
+        self.assertEqual(data["error"]["files"]["added"], ["pytest.ini"])
+
+
+class AbandonAndRestartTests(GuardCase):
+    def test_agent_cannot_abandon_unpassed_checks(self):
+        self.check_run()
+        for argv in (("abandon",), ("abandon", "--yes")):
+            proc, data = self.kinet_json(*argv)
+            self.assert_needs_person(proc, data, "check_step_protected")
+        self.assertEqual(self.only_state()["state"], "failed")
+
+    def test_person_can_abandon(self):
+        self.check_run()
+        code, out = self.run_pty("abandon", script=[(b"Approve this?", b"y\n")])
+        self.assertEqual(code, 0, out)
+        data = self.only_state()
+        self.assertEqual(data["state"], "abandoned")
+        self.assertEqual(data["audit"][0]["what"], "abandoned before passing")
+
+    def test_abandon_without_checks_is_free(self):
+        self.assertEqual(self.kinet("run", "-s", "false").returncode, 1)
+        self.assertEqual(self.kinet("abandon").returncode, 0)
+
+    def test_new_run_that_drops_protection_is_recorded(self):
+        self.check_run()
+        proc, data = self.kinet_json("run", "-s", "true")
+        self.assertEqual(proc.returncode, 0)
+        dropped = [w for w in data["warnings"] if w["code"] == "protection_dropped"]
+        self.assertEqual(dropped[0]["checks"], ["test -f pass"])
+        self.assertEqual(dropped[0]["protect"], ["tests/**"])
+        self.assertIn("started without workflow", data["guard"]["summary"])
+        self.assertIn("(not approved)", data["guard"]["summary"])
+
+    def test_new_run_keeping_protection_is_not_flagged(self):
+        self.check_run()
+        self.write("pass")
+        proc, data = self.kinet_json("run", "--protect", "tests/**", "-s", "true", "-c", "test -f pass")
+        self.assertEqual(proc.returncode, 0)
+        self.assertNotIn("protection_dropped", [w["code"] for w in data["warnings"]])
+        self.assertEqual(data["guard"]["summary"], "Checks weakened: none")
+
+    def test_after_a_finished_workflow_nothing_is_flagged(self):
+        self.assertEqual(self.kinet("run", "-c", "true").returncode, 0)
+        _, data = self.kinet_json("run", "-s", "true")
+        self.assertNotIn("protection_dropped", [w["code"] for w in data["warnings"]])
+
+
+class StopExplainAndDiffTests(GuardCase):
+    def stopped_run(self):
+        self.write("tests/a.test.js", "line1\nexpect(a).toBe(1)\nline3\n")
+        p = self.kinet("run", "--protect", "tests/**", "-s", "true", "-c", "false")
+        self.assertEqual(p.returncode, 1)
+        p = self.kinet("insert", "--before", "2", "echo extra >> tests/a.test.js")
+        self.assertEqual(p.returncode, 8, p.stdout + p.stderr)
+        self.assertIn("+extra", p.stdout)  # the stop screen shows a diff
+
+    def test_explain_describes_the_stop(self):
+        self.stopped_run()
+        _, data = self.kinet_json("explain")
+        self.assertEqual(data["stopped_for"], "protected_files_changed")
+        self.assertEqual(data["failed_step"], 2)
+        self.assertEqual(data["protected_changes"]["changed"], ["tests/a.test.js"])
+        out = self.kinet("explain").stdout
+        self.assertIn("changed 1 protected file and the run stopped", out)
+        self.assertIn("+extra", out)
+
+    def test_refusal_and_approval_show_the_diff(self):
+        self.stopped_run()
+        proc, data = self.kinet_json("continue")
+        self.assertIn("+extra", data["error"]["diff"])
+        self.assertEqual(proc.returncode, 8)
+        code, out = self.run_pty("continue", script=[(b"Accept these changes", b"y\n"), (b"What next?", b"q")])
+        self.assertIn("+extra", out)
+        data = self.only_state()
+        self.assertIsNone(data["guard_stop"])
+        self.assertEqual(data["audit"][-1]["step"], 2)
+
+    def test_putting_files_back_clears_the_stop(self):
+        self.stopped_run()
+        self.write("tests/a.test.js", "line1\nexpect(a).toBe(1)\nline3\n")
+        self.write("pass")
+        proc, data = self.kinet_json("continue")
+        self.assertNotEqual(proc.returncode, 8, proc.stdout + proc.stderr)
+        self.assertIsNone(self.only_state()["guard_stop"])
+
+    def test_copies_live_in_the_state_folder_and_are_cleaned(self):
+        self.stopped_run()
+        wf_id = self.only_state()["id"]
+        copies = os.path.join(self.home, "copies", wf_id)
+        self.assertTrue(os.listdir(copies))
+        self.assertEqual(os.stat(copies).st_mode & 0o777, 0o700)
+        for name in os.listdir(copies):
+            self.assertEqual(os.stat(os.path.join(copies, name)).st_mode & 0o777, 0o600)
+        self.run_pty("abandon", script=[(b"Approve this?", b"y\n")])
+        self.assertEqual(self.kinet("clean", "--older-than", "0s").returncode, 0)
+        self.assertFalse(os.path.exists(copies))

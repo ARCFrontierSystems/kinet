@@ -27,6 +27,9 @@ def pick_step(wf: Workflow, n: Optional[int]) -> Step:
 
     if n is not None:
         return get_step(wf, n)
+    stop = wf.guard_stop or {}
+    if isinstance(stop.get("step"), int) and 1 <= stop["step"] <= len(wf.steps):
+        return wf.steps[stop["step"] - 1]  # stopped because it changed protected files
     step = wf.problem_step()
     if step is None:
         what = "finished" if wf.state == "finished" else "has no failed step"
@@ -51,6 +54,7 @@ def facts(wf: Workflow, step: Step) -> Dict[str, Any]:
             "head_changed": head_changed,
         }
     tail = [x for x in (step.stderr_tail or "").split("\n") if x.strip()]
+    stopped = bool(wf.guard_stop) and wf.guard_stop.get("step") == step.n
     return {
         "failed_step": step.n,
         "status": step.status,
@@ -69,6 +73,8 @@ def facts(wf: Workflow, step: Step) -> Dict[str, Any]:
                             if s.status not in ("done", "skipped") and s.n != step.n],
         "repairs": len(wf.edits),
         "check_step": step.check,
+        "stopped_for": "protected_files_changed" if stopped else None,
+        "protected_changes": (wf.guard_stop or {}).get("files") if stopped else None,
         "guard": _guard(wf),
         "checks_weakened": _guard(wf)["summary"],
     }
@@ -88,7 +94,28 @@ def _step_list(items: List[Dict[str, Any]], dash: str) -> str:
     return render.fmt_ranges([i["n"] for i in items], dash)
 
 
+def _stop_lines(style: "render.Style", wf: Workflow, f: Dict[str, Any]) -> List[str]:
+    from . import protect, state
+
+    changes = f["protected_changes"] or {}
+    n = protect.count(changes)
+    out = [f"Step {f['failed_step']} of {len(wf.steps)} changed {n} protected file{'s' if n != 1 else ''} and the "
+           f"run stopped: {render.one_line(f['cmd'])}",
+           "It was added or edited by a repair, so the change needs a person's approval."]
+    out += protect.change_lines(changes, indent="  ")
+    diff = protect.diff_lines(wf.cwd, state.copies_dir(wf.id), wf.protected, changes, indent="  ")
+    if diff:
+        out += [""] + diff
+    out += [f"Directory: {context.short_path(f['cwd'])}"]
+    out += render.guard_lines(style, wf)
+    out += ["", "Next: kinet continue   (in a terminal: you will be asked to approve, or put the files back first)",
+            "For an AI assistant: kinet explain --json"]
+    return out
+
+
 def lines(style: "render.Style", wf: Workflow, f: Dict[str, Any]) -> List[str]:
+    if f.get("stopped_for") == "protected_files_changed":
+        return _stop_lines(style, wf, f)
     verb = {"failed": "failed", "stalled": "stalled", "interrupted": "was interrupted"}.get(f["status"], f["status"])
     how = []
     if f["exit"] is not None:

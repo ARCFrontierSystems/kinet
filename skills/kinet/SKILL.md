@@ -60,7 +60,9 @@ kinet undo --json                             # reverse the last repair
   (`kinet run --json -s 'npm ci' -c 'npm test' --protect 'tests/**' --protect package.json`). Fix the code,
   never the check. Exit 8 (`check_step_protected` or `protected_files_changed`, `next` action `ask_user`)
   means only the user can approve, at their own terminal: `--yes`, `--json` and MCP cannot. Stop, explain what
-  changed and why, and do not try to work around it. `guard.summary` says whether any check was weakened.
+  changed and why, and do not try to work around it: adding `cd`/`export` steps before a check, abandoning
+  the workflow, or starting a new one without its checks are refused or recorded too. `guard.summary` says
+  whether any check was weakened.
 - A stalled step (exit 6) is usually waiting for input: replace it with a non-interactive form (`--yes`, `-y`,
   `CI=1`).
 - Do not rerun completed steps by hand; use `kinet rerun N --json` only when their inputs changed.
