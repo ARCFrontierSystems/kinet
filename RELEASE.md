@@ -7,6 +7,8 @@ owner's explicit go-ahead, and the first public release is v1.0.0.
 https://github.com/ARCFrontierSystems/kinet/releases/tag/v1.0.0. Homebrew tap published the same day at
 https://github.com/ARCFrontierSystems/homebrew-tap (`brew install arcfrontiersystems/tap/kinet`); its CI builds
 the formula from source and runs `brew test` and `brew audit --strict` on Linux and macOS.
+Latest: v1.1.0 on 2026-12-11 (check steps and protected files), https://pypi.org/project/kinet-cli/1.1.0/;
+the tap formula was updated the same day.
 
 ## 1. Decisions for the owner (before v1.0.0)
 
